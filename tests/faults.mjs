@@ -29,6 +29,7 @@ if (!FF) await test("idle clean-up never closes a tab of the user's in Claude's 
   const n = await m.call("tabs_create", { url: B + "/two" }), ctx = await m.call("tabs_context"); ok(ctx.claudeWindow !== win && !ctx.tabs.some((t) => t.tabId === user), "Claude still uses that window"); await c.cdp.worker(`chrome.tabs.remove(${user})`); return r;
 });
 await test("idle clean-up closes Claude's window", async () => { for (const t of (await m.call("tabs_context")).tabs) await m.call("tabs_close", { tabId: t.tabId }).catch(() => {}); const r = await c.cdp.worker("tidyUp({force:true})"); return r; });
+await test("tabs_context with no window: empty, not an error", async () => { const r = await m.call("tabs_context"); ok(r.tabs.length === 0 && !r.claudeWindow, JSON.stringify(r)); });
 await test("works again after it", async () => { const t = await m.call("tabs_create", { url: B + "/two" }); ok(t.title === "Second page"); });
 await test("Chrome closed: clear message", async () => { await c.kill(); return timed(m.call("tabs_context")); }, 60000);
 await L.end();

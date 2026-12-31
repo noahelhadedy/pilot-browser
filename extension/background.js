@@ -454,7 +454,7 @@ let winChain = Promise.resolve();
 // left off" on, the browser puts saved tabs in the first window it finds. Those are the user's, and Pilot never closes them.
 // (Firefox and Safari don't put saved tabs there, and don't always say which page opened a tab.)
 const ours = new Set();
-const isOurs = (t) => !!chrome.debugger.CANNOT || ours.has(t.id);
+const isOurs = (t) => !!chrome.debugger.CANNOT || ours.has(t.id) || ours.has(t.openerTabId);
 const oursLoaded = chrome.storage.local.get(["ours", "agentWin"]).then(async (st) => {
   // No list yet, but a window: it was opened by the version before this one.
   for (const id of st.ours || (st.agentWin ? (await chrome.tabs.query({ windowId: st.agentWin })).map((t) => t.id) : [])) ours.add(id);
@@ -2129,7 +2129,7 @@ const commands = {
 
   async tabs_context({ all = false } = {}) {
     const win = await agentWindowId();
-    let tabs = await chrome.tabs.query(all ? {} : win ? { windowId: win } : { windowId: -999 });
+    let tabs = all || win ? await chrome.tabs.query(all ? {} : { windowId: win }) : [];
     const mine = new Set();
     if (win) for (const t of await chrome.tabs.query({})) if (t.windowId !== win && (await openedByClaude(t, win))) mine.add(t.id);
     if (!all) tabs = tabs.concat((await chrome.tabs.query({})).filter((t) => mine.has(t.id)));
@@ -2290,6 +2290,7 @@ const commands = {
             if (why) throw new Error(why);
             const { windowId } = await chrome.tabs.get(tabId);
             openedTab = (await chrome.tabs.create({ windowId, url, active: false, openerTabId: tabId })).id;
+            await markOurs(openedTab);
             await keepMinimized(windowId);
           }
         }
