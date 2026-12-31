@@ -4,9 +4,11 @@
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import http from "node:http"; import https from "node:https";
 import net from "node:net"; import { spawn, execFileSync, execSync } from "node:child_process"; import readline from "node:readline"; import { fileURLToPath } from "node:url";
 import { WIN, MAC, BROWSERS, exePath, EXT_ID } from "../shared/platform.mjs";
+import { firefox } from "./firefox.mjs";
 export { WIN, MAC };
 export const SRC = process.env.PILOT_SRC || path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const BROWSER = process.env.PILOT_BROWSER || "chrome";
+export const FF = !!BROWSERS[BROWSER].firefox;
 export const EXE = process.env.PILOT_EXE || (() => { const p = exePath(BROWSER); if (!p) throw new Error(BROWSER + " is not installed here"); return MAC ? path.join(p, "Contents/MacOS", path.basename(p, ".app")) : p; })();
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const until = async (f, ms = 15000, gap = 100) => { const e = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > e) return null; await sleep(gap); } };
@@ -91,6 +93,7 @@ export const ids = (home) => { try { return fs.readdirSync(runDir(home)).filter(
 // The helper manifest the installer made, wherever this system keeps it.
 export function manifestOf(home, id = BROWSER) {
   if (WIN) { const out = execFileSync("reg.exe", ["query", `HKCU\\Software\\${BROWSERS[id].reg}\\NativeMessagingHosts\\com.pilot.bridge`, "/ve"]).toString(); return out.match(/REG_SZ\s+(.+?)\r?\n/)[1]; }
+  if (BROWSERS[id].firefox) return path.join(home, MAC ? "Library/Application Support/Mozilla/NativeMessagingHosts" : ".mozilla/native-messaging-hosts", "com.pilot.bridge.json");
   return path.join(home, MAC ? "Library/Application Support" : ".config", BROWSERS[id][MAC ? "mac" : "linux"], "NativeMessagingHosts/com.pilot.bridge.json");
 }
 export function install(home, args = []) {
@@ -105,10 +108,12 @@ export function linkManifest(home, dir) {
   if (fs.existsSync(m)) fs.copyFileSync(m, dir + "/NativeMessagingHosts/com.pilot.bridge.json");
 }
 export async function chrome(home, st, { udd = "udd", headed = false, ext = true, args = [] } = {}) {
-  const dir = path.join(home, udd); fs.mkdirSync(dir, { recursive: true }); linkManifest(home, dir);
-  const args0 = [`--user-data-dir=${dir}`, "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", ...(headed || process.env.HEADED ? [] : ["--headless=new"]), "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "--ignore-certificate-errors", "--window-size=1440,900",
+  const dir = path.join(home, udd); fs.mkdirSync(dir, { recursive: true });
+  if (FF) return firefox({ exe: EXE, home, env: envFor(home), dir, st, headed: headed || !!process.env.HEADED, ext });
+  linkManifest(home, dir);
+  const args0 = [`--user-data-dir=${dir}`, "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", ...(headed || process.env.HEADED ? [] : ["--headless=new"]), ...(WIN ? ["--do-not-de-elevate"] : []), "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "--ignore-certificate-errors", "--window-size=1440,900",
     ...(process.platform === "linux" ? ["--no-sandbox"] : []), "--disable-features=DisableLoadExtensionCommandLineSwitch,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable", `--host-resolver-rules=MAP *:443 127.0.0.1:${st.https}, MAP *:80 127.0.0.1:${st.http}, EXCLUDE localhost, EXCLUDE 127.0.0.1`, ...args, "about:blank"];
-  let err = ""; const p = spawn(EXE, args0, { env: envFor(home), stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
+  let err = ""; const p = spawn(EXE, args0, { env: envFor(home), stdio: ["pipe", "ignore", "pipe", "pipe", "pipe"] });
   p.stderr.on("data", (d) => (err += d)); p.on("error", (e) => (err += e));
   const c = cdp(p.stdio[3], p.stdio[4]);
   const v = await Promise.race([c.send("Browser.getVersion"), sleep(30000)]); if (!v) throw new Error("the browser did not start: " + err.slice(0, 800));
@@ -119,7 +124,7 @@ export async function chrome(home, st, { udd = "udd", headed = false, ext = true
     // What the "Load unpacked" button does. Kept by the browser when it restarts with the same folder.
     const r = await c.send("Extensions.loadUnpacked", { path: path.join(home, "Pilot", "extension") }); if (r.id !== EXT_ID) throw new Error("wrong extension id " + r.id);
   }
-  return { p, dir, version: v.product, cdp: c, get err() { return err; }, async kill() { p.kill(); await new Promise((r) => (p.exitCode !== null || p.signalCode ? r() : p.on("close", r))); await sleep(WIN ? 800 : 0); } };
+  return { p, dir, version: v.product, cdp: c, openUserTab: (url) => c.send("Target.createTarget", { url, newWindow: true }), get err() { return err; }, async kill() { p.kill(); await new Promise((r) => (p.exitCode !== null || p.signalCode ? r() : p.on("close", r))); await sleep(WIN ? 800 : 0); } };
 }
 export function cdp(out, inp) {
   let n = 0, buf = Buffer.alloc(0); const w = new Map(); out.on("error", () => {}); inp.on("error", () => {});

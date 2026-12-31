@@ -20,6 +20,7 @@ const FRAME_MAX_H = 900;
 const MIN_NATURAL = { width: 1000, height: 600 }; // a smaller real window gets an emulated 1280x860 viewport
 let port = null;
 let retryTimer = null;
+const CANNOT = chrome.debugger.CANNOT || { emulate: [] }; // Firefox: what it has no way to do (see firefox.js)
 const IS_MAC = /Mac/.test(navigator.userAgent);
 // Which browser this is, when it says so (the installer's own guess is used otherwise). One helper serves them all, and
 // the same email can be signed in to two browsers.
@@ -350,7 +351,7 @@ async function settle(tabId, since = Date.now() - 1000) {
 
 const SLOW_NOTE = "the page is still loading after 30 s. Use wait_for, or read what is there already.";
 const navFail = new Map(); // tabId -> why the last page load failed (site down, wrong address, no internet)
-chrome.webNavigation.onErrorOccurred.addListener((d) => { if (d.frameId === 0 && !/ERR_ABORTED/.test(d.error)) navFail.set(d.tabId, { at: Date.now(), error: d.error }); });
+chrome.webNavigation.onErrorOccurred.addListener((d) => { if (d.frameId === 0 && !/ERR_ABORTED|2152398850/.test(d.error)) navFail.set(d.tabId, { at: Date.now(), error: d.error }); });
 async function landed(tabId, since, r) {
   const f = navFail.get(tabId);
   const info = await tabInfo(tabId);
@@ -1094,7 +1095,7 @@ function pageOp(op, arg) {
       return { secret: false };
     }
     if (op === "secretFocus") {
-      let el = document.hasFocus() ? document.activeElement : null;
+      let el = arg.always || document.hasFocus() ? document.activeElement : null;
       while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
       return { secret: isSecretField(el), url: location.href };
     }
@@ -1325,6 +1326,12 @@ async function pageAll(tabId, op, arg = {}) {
 
 // Typing, pasting or dropping text: never into a password, code or card field (localhost test logins excepted).
 async function noSecretFocus(tabId) {
+  if (chrome.debugger.focusedFrame) {
+    // Firefox: a minimized window never "has the focus", so ask the frame that would get the keys.
+    const f = await page(tabId, "secretFocus", { always: true }, await chrome.debugger.focusedFrame(tabId)).catch((e) => (/could not run|permission/i.test(String(e && e.message)) ? {} : Promise.reject(e)));
+    if (f.secret && !isLocalDev(f.url)) throw new Error(SECRET_FIELD);
+    return;
+  }
   const seen = await pageAll(tabId, "secretFocus").catch((e) => {
     if (/error page|cannot access|cannot be scripted|could not run/i.test(String(e && e.message))) return []; // no page to type into
     throw e;
@@ -1808,6 +1815,8 @@ function frameLabel(cmd, a, r) {
 }
 
 // ---------------- commands (same names as the official extension) ----------------
+const parts = new Map(); // id -> base64 so far
+const whole = (f) => { if (!f.part) return f; const data = parts.get(f.part); parts.delete(f.part); return { name: f.name, mimeType: f.mimeType, data: data || "" }; };
 const commands = {
   // debug (socket only): run the clean-up now; force: as if Pilot had been idle for 30 minutes
   async _tidyUp({ force = false } = {}) {
@@ -1929,6 +1938,9 @@ const commands = {
       if (why) throw new Error(why);
     }
     if (isSlow(s.url) || (!hist && isSlow(url))) await pace(tabId, !hist && isSlow(url) ? url : s.url);
+    // Firefox only asks "Leave site?" after a real click, so ask the page itself.
+    if (!force && chrome.debugger.unsaved && (await chrome.debugger.unsaved(tabId)))
+      throw new Error('The page asked "Leave site? Changes you made may not be saved." so Claude stayed on it. Call navigate again with force: true only if the unsaved input is yours or the user agreed to lose it.');
     const t0 = Date.now();
     if (url === "back") await chrome.tabs.goBack(tabId);
     else if (url === "forward") await chrome.tabs.goForward(tabId);
@@ -2208,13 +2220,20 @@ const commands = {
     const out = list.slice(-Math.min(200, limit)).map((e) => `${e.requestId} ${e.method} ${e.status || (e.failed ? "FAILED " + e.failed : "...")} ${e.type || ""} ${e.url.slice(0, 200)}`);
     return { text: out.length ? out.join("\n") : "no requests since Claude attached to this tab" };
   },
+  // A big file arrives in parts (one message can hold 1 MB): file_upload and drop then name it by its id.
+  async _part({ id, data }) {
+    if (!parts.has(id)) setTimeout(() => parts.delete(id), 5 * 60000);
+    parts.set(id, (parts.get(id) || "") + data);
+    return { ok: true };
+  },
   async file_upload({ tabId, ref, paths, files }) {
     await ready(tabId);
+    files = files && files.map(whole);
     if (!Array.isArray(paths) || !paths.length) throw new Error("paths must be a list of absolute file paths on this computer");
     const { frameId, local } = parseRef(ref);
-    if (frameId !== 0) {
-      // Inside an iframe: the MCP server sent the file bytes (small files only).
-      if (!files) throw new Error("files inside an iframe must be under 700 KB each");
+    if (frameId !== 0 || (files && chrome.debugger.CANNOT)) {
+      // Inside an iframe, and in Firefox: the MCP server sent the file bytes.
+      if (!files) throw new Error("the files did not arrive; try again");
       const r = await page(tabId, "setFiles", { ref: local, files }, frameId);
       await settle(tabId);
       return { uploaded: r.files };
@@ -2374,6 +2393,8 @@ const commands = {
   // CSS media, network, location, time zone, language, user agent and URL blocking, for one tab (kept across re-attach).
   async emulate({ tabId, reset = false, ...want }) {
     await ready(tabId);
+    const no = Object.keys(want).filter((k) => want[k] != null && CANNOT.emulate.includes(k));
+    if (no.length) throw new Error(`Firefox can't change ${no.join(", ")} from an extension. Use Pilot in a Chromium browser (Chrome, Edge, Brave...) for that.`);
     const { emus = {} } = await chrome.storage.local.get("emus");
     const prev = emus[tabId] || {};
     const e = reset ? {} : { ...prev };
@@ -2439,12 +2460,12 @@ const commands = {
       const r = await cdp(tabId, "Page.printToPDF", { landscape, printBackground, preferCSSPageSize: true }, 90000);
       return { __file: { name: file, data: r.data }, kind: "printed (text stays selectable)" };
     } catch (e) {
-      const s = await this.page_screenshot({ tabId, fullPage: true, format: "jpeg", scale: "css" });
-      return { __pdfFromJpeg: { name: file, data: s.__file.data, width: s.width, height: s.height }, kind: "image of the full page (Chrome only prints PDFs in headless mode here)" };
+      const s = await commands.page_screenshot({ tabId, fullPage: true, format: "jpeg", scale: "css" });
+      return { __pdfFromJpeg: { name: file, data: s.__file.data, width: s.width, height: s.height }, kind: "image of the full page (this browser has no way to print to a file here)" };
     }
   },
   // Drop files (real paths, any size) or data (mime -> text) onto an element, as if dragged in from outside.
-  async drop({ tabId, ref, coordinate, paths, data }) {
+  async drop({ tabId, ref, coordinate, paths, data, files }) {
     await ready(tabId);
     if (!(Array.isArray(paths) && paths.length) && !(data && typeof data === "object" && Object.keys(data).length)) throw new Error("give paths (files) or data ({mime: text})");
     const [x, y] = await point(tabId, { ref, coordinate });
@@ -2461,7 +2482,7 @@ const commands = {
       }
       if (secret) throw new Error(SECRET_FIELD);
     }
-    const dragData = { items: Object.entries(data || {}).map(([mimeType, v]) => ({ mimeType, data: String(v) })), files: paths || [], dragOperationsMask: 1 | 2 | 16 };
+    const dragData = { items: Object.entries(data || {}).map(([mimeType, v]) => ({ mimeType, data: String(v) })), files: paths || [], dragOperationsMask: 1 | 2 | 16, ...(files ? { fileData: files.map(whole) } : {}) };
     for (const type of ["dragEnter", "dragOver", "drop"]) await input(tabId, "Input.dispatchDragEvent", { type, x, y, data: dragData });
     await settle(tabId);
     return { dropped: [...(paths || []).map((p) => p.split(/[\\/]/).pop()), ...Object.keys(data || {})], at: ref || coordinate };
@@ -2486,6 +2507,7 @@ const commands = {
   },
   async resize_window({ tabId, width, height, reset = false, device, mobile, deviceScaleFactor }) {
     await agentTab(tabId);
+    if (CANNOT.phone && (device || mobile)) throw new Error("Firefox can't show phone sizes from an extension. Use Pilot in a Chromium browser (Chrome, Edge, Brave...) for that, or give a plain width and height.");
     const { views = {} } = await chrome.storage.local.get("views");
     const had = views[tabId];
     let view = null;

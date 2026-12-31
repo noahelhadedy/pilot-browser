@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import readline from "node:readline";
+import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
@@ -31,7 +32,7 @@ const canConnect = () => reachable(argEmail);
 // If the browser (or just this profile) is closed, open it in the BACKGROUND and wait for the bridge.
 let lastLaunch = 0;
 // The code stamp in background.js on disk vs. what the profile runs: reload a stale extension (only when idle).
-const BG_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "extension", "background.js");
+const BG_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", BROWSERS[ME.browser].firefox ? "extension-firefox" : "extension", "background.js");
 let stampChecked = false; // true once this profile runs the code on disk
 let stampTriedAt = 0;
 async function checkStamp() {
@@ -212,11 +213,16 @@ function checkLocalFile(p) {
 async function prepare(name, a) {
   if ((name === "file_upload" || name === "drop") && Array.isArray(a.paths)) a = { ...a, paths: a.paths.map(checkLocalFile) };
   if (name === "upload_image" && a.path && !a.imageId) a = { ...a, file: readSmall(checkLocalFile(a.path)), path: undefined };
-  if (name === "file_upload" && a.ref && /^ref_\d+-\d+$/.test(a.ref) && Array.isArray(a.paths)) {
-    const files = a.paths.map(readSmall);
-    // Chrome drops a native message over 1 MB (and with it the whole connection): keep all files together small.
-    const total = files.reduce((n, f) => n + f.data.length, 0);
-    if (total > 900 * 1024) throw new Error("files going into an iframe must be under ~650 KB together; upload fewer or smaller files");
+  // Into an iframe, and everywhere in Firefox, the extension needs the bytes themselves: they go over in parts.
+  if (((name === "file_upload" && /^ref_\d+-\d+$/.test(a.ref || "")) || (BROWSERS[ME.browser].firefox && (name === "file_upload" || name === "drop"))) && Array.isArray(a.paths)) {
+    const files = [];
+    for (const p of a.paths) {
+      const st = fs.statSync(p);
+      if (st.size > 60 * 1024 * 1024) throw new Error(`${path.basename(p)} is ${Math.round(st.size / 1048576)} MB; this route takes files up to 60 MB`);
+      const part = crypto.randomUUID(), data = fs.readFileSync(p).toString("base64");
+      for (let i = 0; i < data.length; i += 800000) await call("_part", { id: part, data: data.slice(i, i + 800000) });
+      files.push({ name: path.basename(p), mimeType: MIME[path.extname(p).slice(1).toLowerCase()] || "application/octet-stream", part });
+    }
     a = { ...a, files };
   }
   return a;
