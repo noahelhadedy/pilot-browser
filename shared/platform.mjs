@@ -50,6 +50,7 @@ export function dataDir(id) {
 }
 // The folder the browser reads helper manifests from (macOS and Linux; Windows uses the registry).
 export function hostsDir(id) {
+  if (BROWSERS[id].safari) return null;
   if (BROWSERS[id].firefox) return MAC ? path.join(SUPPORT, "Mozilla", "NativeMessagingHosts") : path.join(MOZ, "native-messaging-hosts");
   const d = dataDir(id);
   return d && path.join(d, "NativeMessagingHosts");

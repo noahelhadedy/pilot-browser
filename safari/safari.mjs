@@ -11,7 +11,7 @@ const EMAIL = "mac", ID = makeId(EMAIL, "safari");
 fs.mkdirSync(RUN_DIR, { recursive: true, mode: 0o700 });
 const LOG = path.join(RUN_DIR, "safari.log"); try { if (fs.statSync(LOG).size > 1e6) fs.unlinkSync(LOG); } catch {}
 const log = (...a) => fs.appendFileSync(LOG, `${new Date().toISOString()} [${process.pid}] ${a.join(" ")}\n`);
-if (await canConnect(ID)) process.exit(0); // already running
+if (!process.argv.includes("--check") && (await canConnect(ID))) process.exit(0); // already running
 process.on("uncaughtException", (e) => log("error", e.stack)); process.on("unhandledRejection", (e) => log("rejection", (e && e.stack) || e));
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pilot-safari-")); let fileNo = 0; const tmp = (x) => path.join(TMP, `${++fileNo}.${x}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -24,10 +24,10 @@ const EXPLAIN = [
 ];
 const explain = (s) => { for (const [re, t] of EXPLAIN) if (re.test(s)) return t; return s; };
 function startBridge() {
-  const p = spawn("/usr/bin/osascript", ["-l", "JavaScript", process.env.PILOT_SAFARI_BRIDGE || path.join(HERE, "bridge.js")], { stdio: ["pipe", "pipe", "pipe"] }); bridge = p;
+  const p = spawn("/usr/bin/osascript", ["-l", "JavaScript", path.join(HERE, "bridge.js")], { stdio: ["pipe", "pipe", "pipe"] }); bridge = p;
   p.stderr.on("data", (d) => log("bridge", String(d).trim())); p.stdin.on("error", () => {});
   readline.createInterface({ input: p.stdout }).on("line", (l) => { let m; try { m = JSON.parse(l); } catch { return; } const w = waiting.get(m.id); if (!w) return; waiting.delete(m.id); clearTimeout(w.t); m.e !== undefined ? w.no(new Error(explain(m.e))) : w.yes(m.r); });
-  p.on("close", () => { if (bridge === p) bridge = null; for (const [id, w] of waiting) if (w.p === p) { waiting.delete(id); clearTimeout(w.t); w.no(new Error("Safari did not answer: a message or question may be open in its window. Ask the user to look at Safari.")); } });
+  p.on("close", () => { if (bridge === p) bridge = null; for (const [id, w] of waiting) if (w.p === p) { waiting.delete(id); clearTimeout(w.t); w.no(new Error("Safari did not answer: a question from macOS or a message in Safari may be waiting. Ask the user to look at the screen.")); } });
 }
 function ask(op, args = {}, ms = 20000) {
   if (!bridge) startBridge(); const p = bridge, id = ++seq;
@@ -41,7 +41,7 @@ const ev = () => { const f = new Set(); return { addListener: (x) => f.add(x), r
 const E = { created: ev(), updated: ev(), removed: ev(), before: ev(), committed: ev(), completed: ev(), failed: ev(), target: ev(), message: ev(), startup: ev(), installed: ev(), click: ev(), notice: ev() };
 const show = (t) => ({ id: t.id, windowId: WIN, index: [...tabs.keys()].indexOf(t.id), url: t.url, title: t.title, status: t.status, active: t.id === active, width: t.w, height: t.h, openerTabId: t.opener });
 const need = (id) => { const t = tabs.get(id); if (!t) throw new Error(`No tab with id: ${id}`); return t; };
-function gone(t) { if (!tabs.delete(t.id)) return; if (active === t.id) active = [...tabs.keys()].at(-1) || 0; E.removed.emit(t.id, { windowId: WIN, isWindowClosing: !tabs.size }); }
+function gone(t) { if (!tabs.delete(t.id)) return; keep(); if (active === t.id) active = [...tabs.keys()].at(-1) || 0; E.removed.emit(t.id, { windowId: WIN, isWindowClosing: !tabs.size }); }
 const LOST = /(can.t get object|invalid index|-1719|-1728)/i;
 async function js(t, code, ms) { try { return await ask("js", { win: t.win, code }, ms); } catch (e) { if (LOST.test(e.message)) { gone(t); throw new Error(`No tab with id: ${t.id}`); } throw e; } }
 
@@ -75,15 +75,19 @@ let busyUntil = 0; (async () => { for (;;) { await sleep(120); if (Date.now() > 
 
 async function open(url, opener) {
   const n = tabs.size; const win = await ask("open", { url: "about:blank", bounds: { x: 80 + n * 24, y: 60 + n * 24, width: 1280, height: 900 } });
-  const t = { id: ++tabNo, win, url: "about:blank", title: "", status: "complete", w: 1280, h: 820, opener }; tabs.set(t.id, t); active = t.id;
+  const t = { id: ++tabNo, win, url: "about:blank", title: "", status: "complete", w: 1280, h: 820, opener }; tabs.set(t.id, t); active = t.id; keep();
   for (let i = 0; i < 20 && t.origin === undefined; i++) { const raw = await js(t, STATE).catch((e) => { if (/Pilot/.test(e.message)) throw e; }); if (raw) { const s = JSON.parse(raw); if (s.u === "about:blank" || i > 8) Object.assign(t, { origin: s.o, w: s.w, h: s.h }); } if (t.origin === undefined) await sleep(50); }
   if (wanted === "minimized") await ask("minimize", { win, on: true });
   E.created.emit(show(t)); if (url && url !== "about:blank") await go(t, url); return t;
 }
 async function go(t, url) { t.url = url; t.asked = true; t.landed = false; start(t); await ask("go", { win: t.win, url }); if (url === "about:blank" && t.origin !== undefined) await sleep(60); setTimeout(() => { t.asked = false; }, 30000).unref(); }
 
+// After a click or a key: has the page begun to leave? (Links and forms take a moment; settle() in background.js waits for the rest.)
+async function acted(id) { for (const ms of [30, 60, 150, 250]) { await sleep(ms); const t = tabs.get(id); if (!t) return; await look(t).catch(() => {}); if (t.status === "loading") return; if (ms === 60 && !(await js(t, "window.__pilotGo&&Date.now()-window.__pilotGo<1500?1:0").catch(() => 1))) return; } }
+
 // ---- code in the page ----
 // Functions from background.js and firefox.js run in the page's top document or, for a frame of the same site, inside it.
+// (_p names: `with` lets a page's own names, such as an element with the id "f", hide ours.)
 // Frames of other sites are closed to scripts in Safari: they are listed with their address, and nothing can be read or typed there.
 const FRAMES = `const F=window.__pilotF||(Object.defineProperty(window,"__pilotF",{value:{n:0,m:new WeakMap()}}),window.__pilotF);
 const idOf=(el)=>{let i=F.m.get(el);if(!i){i=++F.n;F.m.set(el,i)}return i};
@@ -98,8 +102,8 @@ async function execute({ target, func, args = [] }) {
   const code = `(()=>{${FRAMES}const only=${JSON.stringify(target.allFrames ? null : target.frameIds || [0])};const A=${JSON.stringify(args).replace(/\u2028|\u2029/g, " ")};
 const ext={runtime:{getFrameId:(el)=>el&&/^I?FRAME$/.test(el.tagName)?idOf(el):-1,sendMessage:async(m)=>{(window.__pilotQ=window.__pilotQ||[]).push(m)}},dom:{openOrClosedShadowRoot:(e)=>e.shadowRoot}};
 const out=[];const jobs=[];for(const f of all){if(only&&!only.includes(f.id))continue;const o={frameId:f.id};if(!f.w){if(only){o.error=${JSON.stringify(CLOSED)};out.push(o)}continue}out.push(o);
-try{let r;with(f.w){r=(function(chrome,browser,self,mozInnerScreenX,mozInnerScreenY){return (${func.toString()}
-)})(ext,ext,f.w,screenX,screenY).apply(null,JSON.parse(JSON.stringify(A)))}
+try{const _pw=f.w,_pe=ext;let _pf;with(_pw){_pf=(function(chrome,browser,self,mozInnerScreenX,mozInnerScreenY){return (${func.toString()}
+)})(_pe,_pe,_pw,_pw.screenX,_pw.screenY)}const r=_pf.apply(null,JSON.parse(JSON.stringify(A)));
 if(r&&typeof r.then==="function")jobs.push(r.then((v)=>{o.result=v},(e)=>{o.error=String(e&&e.message||e)}));else o.result=r}catch(e){o.error=String(e&&e.message||e)}}
 if(!jobs.length)return JSON.stringify({out});const R=window.__pilotR=window.__pilotR||{};Promise.all(jobs).then(()=>{R.${key}={out}});return JSON.stringify({wait:1})})()`;
   let raw = await js(t, code); if (raw === null || raw === undefined) throw new Error("could not run in this page");
@@ -166,6 +170,14 @@ async function picture(id, p) {
 }
 
 // ---- what background.js expects from a browser ----
+// Claude's windows, for a restart of this program. Window numbers are only good for the same run of Safari: another run could
+// give them to the user's own windows, so then the list is dropped.
+const safariRun = async () => new Promise((yes) => execFile("/bin/ps", ["-axo", "pid=,lstart=,comm="], (e, out) => yes(((String(out).split("\n").find((l) => /Safari\.app\/Contents\/MacOS\/Safari$/.test(l)) || "").trim()))));
+let theRun = ""; const keep = () => { store.mine = { run: theRun, no: tabNo, tabs: [...tabs.values()].map((t) => [t.id, t.win, t.url]) }; save(); };
+async function takeBack() {
+  theRun = await safariRun(); const m = store.mine; if (!m) return; tabNo = m.no || 0; if (!theRun || m.run !== theRun) return;
+  for (const [id, win, url] of m.tabs) { const i = await ask("info", { win }).catch(() => null); if (!i) continue; const t = { id, win, url, title: i.title, status: "complete", w: 1280, h: 820 }; tabs.set(id, t); active = id; const raw = await js(t, STATE).catch(() => null); if (raw) { const s = JSON.parse(raw); Object.assign(t, { url: s.u, origin: s.o, w: s.w, h: s.h }); } }
+}
 const STORE = path.join(RUN_DIR, "safari.json"); let store = {}; try { store = JSON.parse(fs.readFileSync(STORE, "utf8")); } catch {} store.fallbackId = EMAIL;
 const save = () => fs.writeFileSync(STORE, JSON.stringify(store), { mode: 0o600 });
 const pick = (k) => (k == null ? { ...store } : Object.fromEntries((Array.isArray(k) ? k : typeof k === "object" ? Object.keys(k) : [k]).filter((x) => x in store).map((x) => [x, structuredClone(store[x])])));
@@ -176,7 +188,7 @@ const browser = {
   // Not clickable here, so the page comes up (behind what the user is doing) together with the message.
   notifications: { onClicked: E.notice, clear: async () => true, create: async (id, o) => { const q = (s) => JSON.stringify(String(s).slice(0, 300)); await run("/usr/bin/osascript", ["-e", `display notification ${q(o.message.replace("click here to open the page, then sign in", "the page is open in Safari, sign in there"))} with title ${q(o.title)}`]); const t = tabs.get(Number(String(id).split(":")[1])); if (t) { wanted = "normal"; await ask("minimize", { win: t.win, on: false }); } return id; } },
   storage: { local: { get: async (k) => pick(k), set: async (o) => { Object.assign(store, structuredClone(o)); save(); }, remove: async (k) => { for (const x of [].concat(k)) delete store[x]; save(); } } },
-  runtime: { onStartup: E.startup, onInstalled: E.installed, onMessage: E.message, getManifest: () => JSON.parse(fs.readFileSync(path.join(APP, "extension", "manifest.json"), "utf8")), getURL: (f) => "file://" + path.join(APP, "extension", f), getFrameId: () => -1, reload: () => quit(), connectNative },
+  runtime: { onStartup: E.startup, onInstalled: E.installed, onMessage: E.message, getManifest: () => JSON.parse(fs.readFileSync(path.join(APP, "extension", "manifest.json"), "utf8")), getURL: (f) => "file://" + path.join(APP, "extension", f), getFrameId: () => -1, reload: () => quit(true), connectNative },
   windows: {
     getAll: async () => (tabs.size ? [await winInfo()] : []), get: async (id) => { isWin(id); return winInfo(); },
     create: async (o) => { wanted = o.state === "normal" ? "normal" : "minimized"; const t = await open(o.url); return { ...(await winInfo()), tabs: [show(t)] }; },
@@ -185,7 +197,7 @@ const browser = {
     remove: async (id) => { isWin(id); await browser.tabs.remove([...tabs.keys()]); },
   },
   tabs: {
-    onCreated: E.created, onUpdated: E.updated, onRemoved: E.removed,
+    onActivated: ev(), onCreated: E.created, onUpdated: E.updated, onRemoved: E.removed,
     get: async (id) => { const t = need(id); busyUntil = Date.now() + 5000; await look(t); return show(need(id)); },
     query: async (q = {}) => [...tabs.values()].map(show).filter((t) => (q.windowId === undefined || q.windowId === WIN) && (q.active === undefined || q.active === t.active)),
     create: async (o) => show(await open(o.url, o.openerTabId)),
@@ -207,12 +219,20 @@ function connectNative() {
   return { onMessage, onDisconnect, postMessage: (m) => { const b = Buffer.from(JSON.stringify(m)), h = Buffer.alloc(4); h.writeUInt32LE(b.length); p.stdin.write(Buffer.concat([h, b])); }, disconnect: () => p.kill() };
 }
 let lastCall = Date.now(); setInterval(() => { if (Date.now() - lastCall > 35 * 60000) quit(); }, 60000);
-async function quit() { for (const t of tabs.values()) await ask("close", { win: t.win }, 3000).catch(() => {}); try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {} if (host) host.kill(); if (bridge) bridge.kill(); process.exit(0); }
-process.on("SIGTERM", quit); process.on("SIGINT", quit);
+async function quit(again) { if (!again) for (const t of tabs.values()) await ask("close", { win: t.win }, 3000).catch(() => {}); try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {} if (bridge) bridge.kill(); if (host) { const h = host; await new Promise((r) => { h.on("close", r); h.kill(); setTimeout(r, 2000); }); } if (again) spawn(process.execPath, [fileURLToPath(import.meta.url)], { detached: true, stdio: "ignore" }).unref(); process.exit(0); }
+process.on("SIGTERM", () => quit()); process.on("SIGINT", () => quit());
 
 // Safari itself: opened in the background when it is closed.
-if (!process.env.PILOT_SAFARI_BRIDGE) { await run("/usr/bin/open", ["-g", "-a", "Safari"]); for (let i = 0; i < 40 && !(await ask("ids").then(() => 1, (e) => { if (/Pilot/.test(e.message)) log(e.message); return 0; })); i++) await sleep(250); }
-const ctx = vm.createContext({ browser, console, navigator: { userAgent: "Macintosh; Mac OS X Safari/ PilotSafari", language: "en" }, crypto, fetch, Blob, URL, URLSearchParams, TextEncoder, TextDecoder, atob, btoa, setTimeout, clearTimeout, setInterval, clearInterval, structuredClone, performance, queueMicrotask, AbortController, Event, EventTarget, createImageBitmap: async (b) => new Bitmap(Buffer.from(await b.arrayBuffer())), OffscreenCanvas, PILOT_SAFARI: { evaluate, picture } });
+await run("/usr/bin/open", ["-g", "-a", "Safari"]);
+// --check (the installer): may Pilot run a script and take a picture? One line of JSON, then the end.
+if (process.argv.includes("--check")) {
+  const r = { script: null, picture: null }; let w = null;
+  try { w = await ask("open", { url: "about:blank" }, 110000); await sleep(300); await ask("minimize", { win: w, on: true }); r.script = (await ask("js", { win: w, code: "String(1+1)" })) === "2" || "no answer"; } catch (e) { r.script = e.message; }
+  if (w) { const f = tmp("png"); await run("/usr/sbin/screencapture", ["-x", "-o", "-l", String(w), f]); r.picture = fs.existsSync(f); await ask("close", { win: w }).catch(() => {}); }
+  console.log(JSON.stringify(r)); fs.rmSync(TMP, { recursive: true, force: true }); if (bridge) bridge.kill(); process.exit(0);
+}
+await takeBack();
+const ctx = vm.createContext({ browser, console, navigator: { userAgent: "Macintosh; Mac OS X Safari/ PilotSafari", language: "en" }, crypto, fetch, Blob, URL, URLSearchParams, TextEncoder, TextDecoder, atob, btoa, setTimeout, clearTimeout, setInterval, clearInterval, structuredClone, performance, queueMicrotask, MessageChannel, AbortController, Event, EventTarget, createImageBitmap: async (b) => new Bitmap(Buffer.from(await b.arrayBuffer())), OffscreenCanvas, PILOT_SAFARI: { evaluate, picture, acted } });
 ctx.self = ctx; ctx.globalThis = ctx;
-for (const f of ["extension-firefox/firefox.js", "extension/background.js"]) vm.runInContext(fs.readFileSync(path.join(APP, f), "utf8"), ctx, { filename: f });
+try { for (const f of ["extension-firefox/firefox.js", "extension/background.js"]) vm.runInContext(fs.readFileSync(path.join(APP, f), "utf8"), ctx, { filename: f }); } catch (e) { log("could not start", e.stack); quit(); }
 E.startup.emit(); log("started");

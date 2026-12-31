@@ -204,8 +204,11 @@ var chrome = (() => {
       const say = (type, message, def) => { const k = Symbol.for(name + "a"), a = window[k] || { ok: type === "alert" }; if (type !== "alert") window[k] = null; send({ dialog: { type, message: String(message ?? ""), def, ok: a.ok } }); return a; };
       window.alert = (m) => void say("alert", m); window.confirm = (m) => say("confirm", m).ok === true; window.prompt = (m, d = "") => { const r = say("prompt", m, String(d)); return r.ok ? r.text ?? String(d) : null; };
       addEventListener("beforeunload", (e) => { if (e.isTrusted) window.__pilotNav = Date.now(); });
+      const going = (e) => { if (!e.defaultPrevented) window.__pilotGo = Date.now(); }; addEventListener("submit", going); addEventListener("click", (e) => { if (e.composedPath().some((x) => x.tagName === "A" && x.href)) going(e); });
       // A link to a new tab only works in Safari after a click made by hand: Pilot opens it instead.
       addEventListener("click", (e) => { const l = e.composedPath().find((x) => x.tagName === "A" && x.href); if (e.isTrusted || !l || e.defaultPrevented || !/^https?:/.test(l.href) || !(l.target === "_blank" || e.metaKey)) return; e.preventDefault(); send({ open: l.href }); });
+      // Safari blocks windows a script opens without a real click: Pilot opens the page as a tab of Claude's instead.
+      window.open = (u) => { const url = new URL(u || "about:blank", document.baseURI).href; if (/^https?:/.test(url)) send({ open: url }); return { closed: false, close() { this.closed = true; }, focus() {}, blur() {}, postMessage() {}, location: { href: url } }; };
       let n = 0; const net = (o) => send({ net: o }), short = (b) => (typeof b === "string" ? b : b instanceof URLSearchParams ? String(b) : undefined);
       const f0 = window.fetch; window.fetch = async function (u, o = {}) { const id = "f" + performance.timeOrigin + ++n; try { const q = u instanceof Request ? u : null; net({ id, method: String(o.method || (q && q.method) || "GET").toUpperCase(), url: new URL(q ? q.url : u, document.baseURI).href, body: short(o.body), headers: Object.fromEntries(new Headers(o.headers || (q && q.headers) || {})) }); } catch {} try { const r = await f0.apply(this, arguments); const h = Object.fromEntries(r.headers); net({ id, status: r.status, type: (h["content-type"] || "").split(";")[0], headers: h }); r.clone().text().then((t) => net({ id, done: t.slice(0, 200000) }), () => net({ id, done: "" })); return r; } catch (e) { net({ id, fail: String(e) }); throw e; } };
       const X = XMLHttpRequest.prototype, o0 = X.open, s0 = X.send; X.open = function (m, u) { this.__pilot = { id: "x" + performance.timeOrigin + ++n, method: String(m).toUpperCase(), url: new URL(u, document.baseURI).href }; return o0.apply(this, arguments); };
@@ -338,7 +341,11 @@ var chrome = (() => {
   D.sendCommand = async ({ tabId }, method, params = {}) => {
     if (!attached.has(tabId)) throw new Error("Debugger is not attached to the tab");
     if (/^Input\./.test(method) && params.type !== "mouseMoved") attached.get(tabId).used = true;
-    if (does[method]) return (await does[method](tabId, params)) || {};
+    if (does[method]) {
+      const r = (await does[method](tabId, params)) || {};
+      if (SAFARI && (params.type === "mouseReleased" || (params.type === "keyUp" && params.key === "Enter"))) await SAFARI.acted(tabId);
+      return r;
+    }
     if (NOTHING.test(method)) return {};
     throw new Error(`${method} is not available in ${D.CANNOT.name}`);
   };

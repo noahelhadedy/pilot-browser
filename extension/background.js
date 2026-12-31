@@ -2071,6 +2071,7 @@ const commands = {
     return { closed: tabId };
   },
   async tabs_adopt({ tabId }) {
+    if (BROWSER === "safari") throw new Error("in Safari Claude only works in windows it opened itself: open the page's address with navigate");
     const t0 = await chrome.tabs.get(tabId);
     const why = blockedReason(t0.url);
     if (why) throw new Error(why);
@@ -2562,7 +2563,7 @@ const commands = {
   async emulate({ tabId, reset = false, ...want }) {
     await ready(tabId);
     const no = Object.keys(want).filter((k) => want[k] != null && CANNOT.emulate.includes(k));
-    if (no.length) throw new Error(`Firefox can't change ${no.join(", ")} from an extension. Use Pilot in a Chromium browser (Chrome, Edge, Brave...) for that.`);
+    if (no.length) throw new Error(`${CANNOT.name} can't change ${no.join(", ")} from an extension. Use Pilot in a Chromium browser (Chrome, Edge, Brave...) for that.`);
     const { emus = {} } = await chrome.storage.local.get("emus");
     const prev = emus[tabId] || {};
     const e = reset ? {} : { ...prev };

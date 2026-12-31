@@ -3,6 +3,7 @@
 ObjC.import("AppKit");
 const app = Application("Safari");
 const ascii = (s) => s.replace(/[\u007f-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+const load = (f) => $.NSBitmapImageRep.imageRepWithData($.NSData.dataWithContentsOfFile(f)); // by content, not by file name
 const win = (id) => app.windows.byId(id);
 const ops = {
   js: ({ win: w, code }) => { const r = app.doJavaScript(code, { in: win(w).currentTab }); return r === undefined ? null : r; },
@@ -24,7 +25,7 @@ const ops = {
   close: ({ win: w }) => { win(w).close(); },
   // Cut a piece out of a picture and scale it. Coordinates start at the top left, in pixels.
   draw({ from, to, x, y, w, h, W, H, type, quality }) {
-    const img = $.NSBitmapImageRep.imageRepWithContentsOfFile(from); const ih = Number(img.pixelsHigh), iw = Number(img.pixelsWide);
+    const img = load(from); const ih = Number(img.pixelsHigh), iw = Number(img.pixelsWide);
     img.setSize($.NSMakeSize(iw, ih));
     const rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null, W, H, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0);
     $.NSGraphicsContext.saveGraphicsState; const g = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep); $.NSGraphicsContext.setCurrentContext(g); g.setImageInterpolation($.NSImageInterpolationHigh);
@@ -37,7 +38,7 @@ const ops = {
   stack({ parts, to, W, H, type, quality }) {
     const rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null, W, H, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0);
     const g = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep); $.NSGraphicsContext.setCurrentContext(g);
-    for (const p of parts) { const img = $.NSBitmapImageRep.imageRepWithContentsOfFile(p.file); const h = Number(img.pixelsHigh); img.setSize($.NSMakeSize(img.pixelsWide, h)); img.drawInRect($.NSMakeRect(0, H - p.y - h, W, h)); }
+    for (const p of parts) { const img = load(p.file); const h = Number(img.pixelsHigh); img.setSize($.NSMakeSize(img.pixelsWide, h)); img.drawInRect($.NSMakeRect(0, H - p.y - h, W, h)); }
     g.flushGraphics; const props = $.NSMutableDictionary.dictionary; if (type === "jpeg") props.setObjectForKey($(quality || 0.88), $.NSImageCompressionFactor);
     rep.representationUsingTypeProperties(type === "jpeg" ? $.NSBitmapImageFileTypeJPEG : $.NSBitmapImageFileTypePNG, props).writeToFileAtomically(to, true);
   },

@@ -1,7 +1,7 @@
 // The sign-in notification: is it shown, what does it say, what does a click do, does the window go away again?
-import { FF, lab, sleep, until, test, ok } from "./lab.mjs";
+import { BROWSER, FF, lab, sleep, until, test, ok } from "./lab.mjs";
 const L = await lab(), { m, c } = L, B = "https://shop.example"; const w = (e) => c.cdp.worker(e);
-const tab = (await m.call("tabs_create", { url: B + "/login?t=9000" })).tabId; let wait;
+const tab = (await m.call("tabs_create", { url: B + (BROWSER === "vivaldi" ? "/login?t=32000" : "/login?t=9000") })).tabId; let wait;
 await test("window is minimized before", async () => { let s; await until(async () => (s = await w(`chrome.tabs.get(${tab}).then(t=>chrome.windows.get(t.windowId)).then(x=>x.state)`)) === "minimized", 25000); ok(s === "minimized", s); });
 await test("notification is shown", async () => { if (!FF) await w(`self.__n=[];if(!self.__o){self.__o=chrome.notifications.create.bind(chrome.notifications);chrome.notifications.create=(i,o)=>{self.__n.push(o);return self.__o(i,o)}}`); wait = m.call("ask_user_to_sign_in", { tabId: tab, why: "Opening your orders" });
   const n = await until(() => w("chrome.notifications.getAll().then(o=>Object.keys(o).join())"), 8000); ok(n === "signin:" + tab, String(n)); return FF ? n : await w("JSON.stringify(self.__n.map(o=>[o.title,o.message,o.contextMessage]))"); });
