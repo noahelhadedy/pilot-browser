@@ -1,21 +1,23 @@
 // Pilot: native messaging host. Chrome starts one per profile when the extension connects.
 // stdin/stdout = Chrome native messaging (4-byte little-endian length + JSON). Never print anything else to stdout.
-// It opens a Unix socket ~/.cache/pilot/<profile email>.sock (dir 0700, socket 0600) that
+// It opens a local socket for this profile (a Unix socket, or a named pipe on Windows; see shared/platform.mjs) that
 // server/mcp.mjs connects to. Socket lines are newline-delimited JSON: {id, cmd, args} -> {id, ok, result|error}.
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
+import { WIN, RUN_DIR as DIR, BROWSERS, makeId, marker } from "../shared/platform.mjs";
 
-const DIR = path.join(os.homedir(), ".cache", "pilot");
+// The installer registers Pilot once per browser and names it here (--browser edge).
+const argBrowser = (() => { const i = process.argv.indexOf("--browser"); return i >= 0 ? process.argv[i + 1] : "chrome"; })();
 fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
 fs.chmodSync(DIR, 0o700);
 const LOG = path.join(DIR, "host.log");
 const log = (...a) => fs.appendFileSync(LOG, `${new Date().toISOString()} [${process.pid}] ${a.join(" ")}\n`);
 
 let server = null;
-let myIno = null; // inode of OUR socket file: a newer host may have replaced it by the time this one exits
-let sockPath = null;
+let sockPath = null; // the socket file, or on Windows the small file that names the pipe
+let mine = null; // how to tell OUR file: a newer host may have replaced it by the time this one exits
 let nextId = 1;
 const pending = new Map(); // host id -> {sock, clientId}
 
@@ -26,14 +28,13 @@ function send(msg) {
   process.stdout.write(Buffer.concat([head, body]));
 }
 
-function safeName(s) {
-  return String(s).replace(/[^A-Za-z0-9@._-]/g, "_").slice(0, 60);
-}
+const fingerprint = () => { try { return WIN ? fs.readFileSync(sockPath, "utf8") : fs.statSync(sockPath).ino; } catch { return null; } };
 
-function startSocket(email) {
+function startSocket(email, browser) {
   if (server) return;
-  sockPath = path.join(DIR, safeName(email) + ".sock");
+  sockPath = marker(makeId(email, browser));
   try { fs.unlinkSync(sockPath); } catch {}
+  const pipe = WIN ? `\\\\.\\pipe\\pilot-${crypto.randomBytes(16).toString("hex")}` : null;
   server = net.createServer((sock) => {
     sock.setEncoding("utf8"); // multi-byte (Arabic) characters split across chunks
     let buf = "";
@@ -60,15 +61,17 @@ function startSocket(email) {
     });
     sock.on("error", () => {});
   });
-  server.listen(sockPath, () => {
-    fs.chmodSync(sockPath, 0o600);
-    try { myIno = fs.statSync(sockPath).ino; } catch {}
+  server.on("error", (e) => log("socket error", e.message));
+  server.listen(pipe || sockPath, () => {
+    if (pipe) fs.writeFileSync(sockPath, pipe, { mode: 0o600 });
+    else fs.chmodSync(sockPath, 0o600);
+    mine = fingerprint();
     log("listening", sockPath);
   });
 }
 
 function cleanup() {
-  try { if (sockPath && myIno && fs.statSync(sockPath).ino === myIno) fs.unlinkSync(sockPath); } catch {}
+  try { if (sockPath && mine && fingerprint() === mine) fs.unlinkSync(sockPath); } catch {}
   process.exit(0);
 }
 
@@ -82,8 +85,10 @@ process.stdin.on("data", (chunk) => {
     const msg = JSON.parse(inBuf.slice(4, 4 + len).toString());
     inBuf = inBuf.slice(4 + len);
     if (msg.type === "hello") {
-      log("hello from", msg.email, "v" + msg.version);
-      startSocket(msg.email);
+      // Some browsers also read Google Chrome's registration (Brave, Vivaldi): what the extension sees wins.
+      const browser = BROWSERS[msg.browser] ? msg.browser : BROWSERS[argBrowser] ? argBrowser : "chrome";
+      log("hello from", msg.email, browser, "v" + msg.version);
+      startSocket(msg.email, browser);
     } else if (msg.type === "result") {
       const p = pending.get(msg.id);
       if (!p) continue;

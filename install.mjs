@@ -1,0 +1,124 @@
+// Pilot installer for macOS, Windows and Linux. Started by install.sh or install.cmd. Safe to run again, e.g. to add
+// another profile or browser. --browser arc: also set up a browser it didn't find by itself. --setup-only: don't wait.
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { WIN, MAC, HOME, HOST_NAME, EXT_ID, FIREFOX_ID, BROWSERS, installed, hostsDir, listIds, canConnect, splitId, which } from "./shared/platform.mjs";
+
+const SRC = path.dirname(fileURLToPath(import.meta.url));
+const APP = path.join(HOME, "Pilot");
+const NODE = process.execPath;
+const say = (s = "") => console.log(s);
+const stop = (s) => { say(s); process.exit(1); };
+if (Number(process.versions.node.split(".")[0]) < 18) stop(`Node.js 18 or newer is needed (you have ${process.version}).`);
+if (!WIN && !MAC && process.platform !== "linux") stop(`Pilot works on macOS, Windows and Linux (this is ${process.platform}).`);
+
+// 1. Copy to a fixed place, so the downloaded folder can be deleted.
+if (fs.realpathSync.native(SRC) !== (fs.existsSync(APP) ? fs.realpathSync.native(APP) : "")) {
+  fs.mkdirSync(APP, { recursive: true });
+  for (const f of ["extension", "extension-firefox", "host", "server", "shared", "install.mjs", "install.sh", "install.cmd", "README.md", "LICENSE"])
+    if (fs.existsSync(path.join(SRC, f))) fs.cpSync(path.join(SRC, f), path.join(APP, f), { recursive: true, force: true });
+}
+// Firefox: the same extension with its own manifest and a layer for what Firefox does differently.
+const FF = path.join(APP, "extension-firefox");
+fs.cpSync(path.join(APP, "extension", "background.js"), path.join(FF, "background.js"));
+fs.cpSync(path.join(APP, "extension", "icons"), path.join(FF, "icons"), { recursive: true });
+
+// 2. Let each browser start Pilot's local helper. Browsers have a bare PATH, so node goes in with its full path.
+if (!WIN) {
+  // node.sh finds another Node if this one is removed later (an nvm or Homebrew update).
+  fs.writeFileSync(path.join(APP, "node.sh"), `#!/bin/bash
+for n in "${NODE}" /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node "$HOME"/.nvm/versions/node/*/bin/node "$HOME"/.volta/bin/node; do
+  [ -x "$n" ] && exec "$n" "$@"
+done
+echo "Pilot: Node.js was not found. Install it from https://nodejs.org" >&2
+exit 1
+`);
+  fs.chmodSync(path.join(APP, "node.sh"), 0o755);
+}
+const asked = process.argv.flatMap((a, i, all) => (all[i - 1] === "--browser" ? [a] : []));
+for (const b of asked) if (!BROWSERS[b]) stop(`Unknown browser "${b}". Known: ${Object.keys(BROWSERS).join(", ")}`);
+const browsers = [...new Set([...installed(), ...asked])];
+if (!browsers.length) stop("No supported browser was found. Install Google Chrome, Edge, Brave, Vivaldi, Opera, Chromium or Firefox, open it once, then run this again.");
+const done = [];
+for (const id of browsers) {
+  const b = BROWSERS[id];
+  const run = path.join(APP, "host", WIN ? `run-${id}.cmd` : `run-${id}.sh`);
+  // %~dp0 (this file's folder) instead of the full path: a batch file can't hold every letter a user name can.
+  if (WIN) fs.writeFileSync(run, `@echo off\r\n"${NODE}" "%~dp0host.mjs" --browser ${id} %*\r\n`);
+  else {
+    fs.writeFileSync(run, `#!/bin/bash\nexec "${APP}/node.sh" "${APP}/host/host.mjs" --browser ${id} "$@"\n`);
+    fs.chmodSync(run, 0o755);
+  }
+  const manifest = JSON.stringify({
+    name: HOST_NAME, description: "Pilot native host", path: run, type: "stdio",
+    ...(b.firefox ? { allowed_extensions: [FIREFOX_ID] } : { allowed_origins: [`chrome-extension://${EXT_ID}/`] }),
+  }, null, 2);
+  if (WIN) {
+    if (!b.reg) continue;
+    const file = path.join(APP, "host", `manifest-${id}.json`);
+    fs.writeFileSync(file, manifest);
+    for (const reg of new Set([b.reg, ...(id === "opera" ? ["Google\\Chrome"] : [])])) // Opera reads Google Chrome's place
+      if (reg === b.reg || !browsers.includes("chrome")) execFileSync("reg.exe", ["add", `HKCU\\Software\\${reg}\\NativeMessagingHosts\\${HOST_NAME}`, "/ve", "/t", "REG_SZ", "/d", file, "/f"], { stdio: "ignore" });
+  } else {
+    const dir = hostsDir(id);
+    if (!dir) continue;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, HOST_NAME + ".json"), manifest);
+  }
+  done.push(id);
+}
+
+// 3. The one step browsers only allow by hand.
+const chromium = done.filter((id) => !BROWSERS[id].firefox);
+say(`\nPilot is copied to ${APP}\nReady for: ${done.map((id) => BROWSERS[id].name).join(", ")}`);
+if (chromium.length) say(`
+Now in ${chromium.length > 1 ? "the browser" : BROWSERS[chromium[0]].name}, in the profile Claude should use:
+  1. Open chrome://extensions
+  2. Turn on "Developer mode"
+  3. Click "Load unpacked" and choose: ${path.join(APP, "extension")}`);
+if (done.includes("firefox")) say(`
+For Firefox instead:
+  1. Open about:debugging#/runtime/this-firefox
+  2. Click "Load Temporary Add-on" and choose: ${path.join(FF, "manifest.json")}
+  Firefox forgets it when it closes, so this step is needed again after every restart.`);
+if (process.argv.includes("--setup-only")) process.exit(0);
+say("\nWaiting for the extension (up to 10 minutes)...\n");
+
+const found = [];
+for (let i = 0; i < 300 && !found.length; i++) {
+  for (const id of listIds()) if (await canConnect(id)) found.push(id);
+  if (!found.length) await new Promise((r) => setTimeout(r, 2000));
+}
+if (!found.length) stop("The extension did not connect. Check it is loaded and enabled, then run this again.");
+
+// 4. Tell Claude Code about every connected profile.
+const claude = which("claude");
+// An npm install of Claude Code on Windows is a .cmd file: only cmd.exe can start it, and it needs its own quotes.
+const runClaude = (args) => (claude && /\.(cmd|bat)$/i.test(claude)
+  ? spawnSync(`"${claude}" ${args.map((a) => (/^[\w@.+-]+$/.test(a) ? a : `"${a}"`)).join(" ")}`, { shell: true, encoding: "utf8" })
+  : spawnSync(claude, args, { encoding: "utf8" }));
+const slug = (s) => s.replace(/[^A-Za-z0-9]/g, "-");
+for (const id of found) {
+  // sam@gmail.com is pilot-sam, sam@work.com is pilot-sam-work-com, and in Edge pilot-sam-edge: no two share a name.
+  // Claude allows 64 characters for a tool's full name, so this part stays under 37.
+  const { email, browser } = splitId(id);
+  const tail = browser === "chrome" ? "" : "-" + browser;
+  const old = "pilot-" + slug(email.split("@")[0]) + tail;
+  let name = "pilot-" + slug(email.replace(/@gmail\.com$/, "")) + tail;
+  if (name.length > 36) name = `${name.slice(0, 30)}-${crypto.createHash("sha1").update(id + "\n").digest("hex").slice(0, 5)}`;
+  const server = [...(WIN ? [NODE] : [path.join(APP, "node.sh")]), path.join(APP, "server", "mcp.mjs"), "--email", id];
+  if (claude) {
+    runClaude(["mcp", "remove", "-s", "user", name]);
+    if (old !== name && String(runClaude(["mcp", "get", old]).stdout).includes(`--email ${id}`)) runClaude(["mcp", "remove", "-s", "user", old]);
+    const r = runClaude(["mcp", "add", "-s", "user", name, "--", ...server]);
+    if (r.status !== 0) stop(`Claude Code did not accept ${name}: ${r.stderr || r.stdout || r.error}`);
+    say(`Added to Claude Code: ${name} (${email} in ${BROWSERS[browser].name})`);
+  } else {
+    say("The claude command was not found. Once Claude Code is installed, run:");
+    say(`  claude mcp add -s user ${name} -- ${server.map((a) => (/[^\w@.+-]/.test(a) ? `"${a}"` : a)).join(" ")}`);
+  }
+}
+say("\nDone. Open a NEW Claude Code session and say: open example.com with Pilot");

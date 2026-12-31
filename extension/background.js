@@ -13,13 +13,20 @@ const VERSION = chrome.runtime.getManifest().version;
 // Bump on every code change: a profile that was shut down can wake up running Chrome's cached copy of the old
 // code (the manifest is re-read, the service worker isn't). The MCP server compares this with the file on disk
 // and reloads the extension when they differ.
-const CODE_STAMP = "1.0.1.0";
+const CODE_STAMP = "1.1.0.0";
 const IDLE_DETACH_MS = 2 * 60 * 1000; // the yellow "debugging" bar goes away 2 min after Claude stops
 const FRAME_MAX_W = 1280; // screenshots are scaled to fit this frame; Claude's coordinates use the frame
 const FRAME_MAX_H = 900;
 const MIN_NATURAL = { width: 1000, height: 600 }; // a smaller real window gets an emulated 1280x860 viewport
 let port = null;
 let retryTimer = null;
+const IS_MAC = /Mac/.test(navigator.userAgent);
+// Which browser this is, when it says so (the installer's own guess is used otherwise). One helper serves them all, and
+// the same email can be signed in to two browsers.
+const BROWSER = (() => {
+  const names = ((navigator.userAgentData && navigator.userAgentData.brands) || []).map((b) => b.brand).join(" ") + " " + navigator.userAgent;
+  return /Firefox\//.test(names) ? "firefox" : /Edge?\b|Edg\//.test(names) ? "edge" : /Brave/.test(names) ? "brave" : /Vivaldi/.test(names) ? "vivaldi" : /Opera|OPR\//.test(names) ? "opera" : null;
+})();
 
 // Social, marketplace and search sites: actions here are spaced out and capped (see pace).
 const SLOW_HOSTS = ["linkedin.com", "instagram.com", "facebook.com", "messenger.com", "x.com", "twitter.com", "threads.net",
@@ -123,7 +130,7 @@ function connect() {
     // It worked until now: try again at once. It ended right away (not installed yet): every 10 s.
     retryTimer = setTimeout(connect, Date.now() - since > 5000 ? 500 : 10000);
   });
-  profileEmail().then((email) => port && port.postMessage({ type: "hello", email, version: VERSION }));
+  profileEmail().then((email) => port && port.postMessage({ type: "hello", email, browser: BROWSER, version: VERSION }));
 }
 chrome.runtime.onStartup.addListener(() => {
   chrome.storage.local.remove(["agentWin", "views", "emus", "adopted"]); // new browser session: old window and tab ids mean nothing now
@@ -1356,6 +1363,8 @@ async function refPoint(tabId, ref) {
 
 // ---------------- input & screenshots ----------------
 const MOD = { alt: 1, option: 1, ctrl: 2, control: 2, meta: 4, cmd: 4, command: 4, shift: 8 };
+// "cmd" means the system's main shortcut key: Ctrl on Windows and Linux.
+if (!IS_MAC) MOD.meta = MOD.cmd = MOD.command = 2;
 const modBits = (m) => (m || "").split("+").reduce((a, k) => a | (MOD[k.trim().toLowerCase()] || 0), 0);
 const BUTTONS = { left: 1, right: 2, middle: 4 };
 
@@ -1462,7 +1471,7 @@ async function pressCombo(tabId, combo) {
   let text = modifiers & (1 | 2 | 4) ? undefined : baseText;
   if (text && modifiers & 8 && text.length === 1) text = text.toUpperCase();
   const low = name.toLowerCase();
-  const commands = modifiers & 4 && MAC_CMDS[low] ? [modifiers & 8 && low === "z" ? "redo" : MAC_CMDS[low]] : undefined;
+  const commands = modifiers & (IS_MAC ? 4 : 2) && MAC_CMDS[low] ? [modifiers & 8 && low === "z" ? "redo" : MAC_CMDS[low]] : undefined;
   await input(tabId, "Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", modifiers, key, code, windowsVirtualKeyCode: keyCode, text, unmodifiedText: text, commands });
   await input(tabId, "Input.dispatchKeyEvent", { type: "keyUp", modifiers, key, code, windowsVirtualKeyCode: keyCode });
 }
@@ -1532,7 +1541,7 @@ async function capture(tabId, region, scale = 1) {
 }
 
 // ---------------- the user signs in (passwords and codes are theirs) ----------------
-// ask_user_to_sign_in: a Mac notification; clicking it brings that tab in front of them so Chrome can fill their
+// ask_user_to_sign_in: a system notification; clicking it brings that tab in front of them so Chrome can fill their
 // saved password and they press Sign in. Pilot watches the tab, and once they are in it minimizes the window again
 // and Claude carries on. Pilot itself never touches the password.
 const signins = new Map(); // tabId -> { startUrl, hadSecret, notifiedAt, shownWin }
@@ -1811,7 +1820,7 @@ const commands = {
   },
   async whoami() {
     const { lastWake } = await chrome.storage.local.get("lastWake");
-    return { email: await profileEmail(), version: VERSION, codeStamp: CODE_STAMP, stoppedByUser: paused, lastWake, idleMs: inflight > 1 ? 0 : Date.now() - lastActivity };
+    return { email: await profileEmail(), browser: BROWSER || "chrome", version: VERSION, codeStamp: CODE_STAMP, stoppedByUser: paused, lastWake, idleMs: inflight > 1 ? 0 : Date.now() - lastActivity };
   },
   async reload() {
     setTimeout(() => chrome.runtime.reload(), 200);
@@ -2201,7 +2210,7 @@ const commands = {
   },
   async file_upload({ tabId, ref, paths, files }) {
     await ready(tabId);
-    if (!Array.isArray(paths) || !paths.length) throw new Error("paths must be a list of absolute file paths on this Mac");
+    if (!Array.isArray(paths) || !paths.length) throw new Error("paths must be a list of absolute file paths on this computer");
     const { frameId, local } = parseRef(ref);
     if (frameId !== 0) {
       // Inside an iframe: the MCP server sent the file bytes (small files only).
@@ -2455,7 +2464,7 @@ const commands = {
     const dragData = { items: Object.entries(data || {}).map(([mimeType, v]) => ({ mimeType, data: String(v) })), files: paths || [], dragOperationsMask: 1 | 2 | 16 };
     for (const type of ["dragEnter", "dragOver", "drop"]) await input(tabId, "Input.dispatchDragEvent", { type, x, y, data: dragData });
     await settle(tabId);
-    return { dropped: [...(paths || []).map((p) => p.split("/").pop()), ...Object.keys(data || {})], at: ref || coordinate };
+    return { dropped: [...(paths || []).map((p) => p.split(/[\\/]/).pop()), ...Object.keys(data || {})], at: ref || coordinate };
   },
   // Recent downloads of this profile; wait: true waits for the newest one (started after `since`) to finish.
   async downloads({ wait: doWait = false, since, timeout = 120, limit = 10 }) {

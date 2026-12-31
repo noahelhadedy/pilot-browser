@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Pilot: MCP server (stdio, zero dependencies). One per stream, bound to ONE Chrome profile:
 //   node mcp.mjs --email you@gmail.com
-// It only talks to ~/.cache/pilot/<email>.sock, which only that profile's extension opens,
+// Other browsers than Google Chrome have their name at the end: --email you@gmail.com+edge
+// It only talks to that profile's own local socket, which only that profile's extension opens,
 // so one MCP can never touch another profile.
 // Tool names and inputs mirror the official Claude in Chrome extension.
 import net from "node:net";
@@ -9,8 +10,10 @@ import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import readline from "node:readline";
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
+import { MAC, BROWSERS, address, canConnect as reachable, splitId, profileDir, openCommand, inRoots } from "../shared/platform.mjs";
 
 const argEmail = (() => {
   const i = process.argv.indexOf("--email");
@@ -20,29 +23,15 @@ if (!argEmail) {
   process.stderr.write("usage: mcp.mjs --email <chrome profile email>\n");
   process.exit(2);
 }
-const SOCK = path.join(os.homedir(), ".cache", "pilot", argEmail.replace(/[^A-Za-z0-9@._-]/g, "_").slice(0, 60) + ".sock");
+const ME = splitId(argEmail);
+const BROWSER = BROWSERS[ME.browser].name;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const canConnect = () =>
-  new Promise((res) => {
-    if (!fs.existsSync(SOCK)) return res(false);
-    const s = net.createConnection(SOCK);
-    s.on("connect", () => { s.destroy(); res(true); });
-    s.on("error", () => res(false));
-  });
-// Which Chrome profile folder belongs to this email (from Chrome's Local State).
-function profileDir() {
-  try {
-    const ls = JSON.parse(fs.readFileSync(path.join(os.homedir(), "Library/Application Support/Google/Chrome/Local State"), "utf8"));
-    for (const [dir, v] of Object.entries((ls.profile && ls.profile.info_cache) || {}))
-      if (String(v.user_name || "").toLowerCase() === argEmail.toLowerCase()) return dir;
-  } catch (e) {}
-  return null;
-}
-// If Chrome (or just this profile) is closed, open it in the BACKGROUND (open -g: no focus) and wait for the bridge.
+const canConnect = () => reachable(argEmail);
+// If the browser (or just this profile) is closed, open it in the BACKGROUND and wait for the bridge.
 let lastLaunch = 0;
 // The code stamp in background.js on disk vs. what the profile runs: reload a stale extension (only when idle).
-const BG_FILE = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "extension", "background.js");
+const BG_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "extension", "background.js");
 let stampChecked = false; // true once this profile runs the code on disk
 let stampTriedAt = 0;
 async function checkStamp() {
@@ -77,20 +66,21 @@ async function ensureConnected() {
   // A socket that doesn't answer: the extension is restarting and reconnects by itself within ~10 s.
   // No socket at all: the profile isn't running (Pilot closes Claude's idle window, and a profile with no window
   // shuts down), so after 3 s it gets opened in the background.
-  const restarting = fs.existsSync(SOCK);
+  const restarting = !!address(argEmail);
   for (let i = 0; i < (restarting ? 24 : 6); i++) {
     await sleep(500);
     if (await canConnect()) return;
   }
-  const dir = profileDir();
-  if (!dir) throw new Error(argEmail.startsWith("profile-")
-    ? "Chrome is closed, or Pilot is off in this profile. Ask the user to open Chrome with that profile. (Pilot can open it by itself only for profiles that are signed in to Google.)"
-    : `No Chrome profile is signed in as ${argEmail}, so it can't be opened.`);
+  const dir = BROWSERS[ME.browser].firefox ? "default" : profileDir(argEmail);
+  const open = dir && openCommand(argEmail, dir, "https://pilot.invalid/wake");
+  if (!open) throw new Error(ME.email.startsWith("profile-")
+    ? `${BROWSER} is closed, or Pilot is off in this profile. Ask the user to open ${BROWSER} with that profile. (With several profiles, Pilot can only open the ones that are signed in to the browser.)`
+    : `No ${BROWSER} profile is signed in as ${ME.email}, so it can't be opened.`);
   if (Date.now() - lastLaunch > 60000) {
     lastLaunch = Date.now();
     // Pilot turns the window Chrome opens for this address into Claude's minimized window at once.
     // .invalid never resolves: nothing goes on the network.
-    execFile("/usr/bin/open", ["-g", "-na", "Google Chrome", "--args", `--profile-directory=${dir}`, "https://pilot.invalid/wake"], () => {});
+    spawn(open.cmd, open.args, { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
   }
   for (let i = 0; i < 50; i++) {
     await sleep(500);
@@ -99,7 +89,7 @@ async function ensureConnected() {
       return;
     }
   }
-  throw new Error(`Opened Chrome profile "${dir}" (${argEmail}) in the background, but the bridge did not connect within 25 s. Check that the "Pilot" extension is loaded and enabled in that profile.`);
+  throw new Error(`Opened ${BROWSER} profile "${dir}" (${ME.email}) in the background, but the bridge did not connect within 25 s. Check that the "Pilot" extension is loaded and enabled in that profile.`);
 }
 
 // One id per Claude session (this server process): it goes along with every call (GIF recordings are kept per session).
@@ -111,7 +101,7 @@ async function call(cmd, args, timeoutMs = 90000) {
 }
 function rawCall(cmd, args, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
-    const sock = net.createConnection(SOCK);
+    const sock = net.createConnection(address(argEmail) || "pilot-is-not-running");
     sock.setEncoding("utf8"); // Arabic text split across chunks must not turn into garbage
     let buf = "";
     let answered = false;
@@ -119,7 +109,7 @@ function rawCall(cmd, args, timeoutMs = 30000) {
     sock.on("close", () => {
       if (answered) return;
       clearTimeout(timer);
-      reject(new Error(`the connection to Chrome profile ${argEmail} closed before ${cmd} finished (Chrome restarted the extension's host?). Try again.`));
+      reject(new Error(`the connection to ${BROWSER} profile ${ME.email} closed before ${cmd} finished (the browser restarted the extension's helper?). Try again.`));
     });
     sock.on("connect", () => sock.write(JSON.stringify({ id: 1, cmd, args }) + "\n"));
     sock.on("data", (d) => {
@@ -132,7 +122,7 @@ function rawCall(cmd, args, timeoutMs = 30000) {
       const res = JSON.parse(buf.slice(0, i));
       res.ok ? resolve(res.result) : reject(new Error(res.error || "failed"));
     });
-    sock.on("error", (e) => { clearTimeout(timer); reject(new Error(`cannot reach Chrome profile ${argEmail}: ${e.message}`)); });
+    sock.on("error", (e) => { clearTimeout(timer); reject(new Error(`cannot reach ${BROWSER} profile ${ME.email}: ${e.message}`)); });
   });
 }
 
@@ -174,17 +164,17 @@ const TOOLS = [
   { name: "javascript_tool", description: "Run JavaScript in the page (main world, REPL semantics: top-level await, last expression is returned). For inspection and debugging. Strings that could hold a credential (tokens, keys, cookies, session ids) come back as [BLOCKED]; read pages with get_page_text or read_page.", inputSchema: obj({ tabId, text: { type: "string" }, ref: { type: "string", description: "optional: run text as a function on this element, e.g. (el) => el.getBoundingClientRect() (like Playwright's evaluate with an element)" } }, ["tabId", "text"]) },
   { name: "read_console_messages", description: "Console messages and errors captured since Claude attached to the tab.", inputSchema: obj({ tabId, onlyErrors: { type: "boolean" }, pattern: { type: "string" }, limit: { type: "number" }, clear: { type: "boolean" } }, ["tabId"]) },
   { name: "read_network_requests", description: "Network requests captured since Claude attached to the tab (filter with urlPattern or regex; skipStatic hides images, fonts, CSS and scripts that loaded fine). With requestId: method, URL, status, request headers and body, response headers and body (or only one with part). Credentials in headers and bodies come back as [BLOCKED].", inputSchema: obj({ tabId, urlPattern: { type: "string" }, regex: { type: "string" }, skipStatic: { type: "boolean" }, limit: { type: "number" }, requestId: { type: "string" }, part: { type: "string", enum: ["request-headers", "request-body", "response-headers", "response-body"] } }, ["tabId"]) },
-  { name: "file_upload", description: "Put local files (absolute paths on this Mac) into a file input by ref.", inputSchema: obj({ tabId, ref: { type: "string" }, paths: { type: "array", items: { type: "string" } } }, ["tabId", "ref", "paths"]) },
+  { name: "file_upload", description: "Put local files (absolute paths on this computer) into a file input by ref.", inputSchema: obj({ tabId, ref: { type: "string" }, paths: { type: "array", items: { type: "string" } } }, ["tabId", "ref", "paths"]) },
   { name: "upload_image", description: "Upload an image into a page: a screenshot by imageId (from computer screenshot/zoom) or a local file by path (under 700 KB). Target a file input by ref, or a drag & drop area by coordinate.", inputSchema: obj({ tabId, imageId: { type: "string" }, path: { type: "string", description: "absolute path of a local image (instead of imageId)" }, ref: { type: "string" }, coordinate: coord, filename: { type: "string" } }, ["tabId"]) },
   { name: "gif_creator", description: "Record Claude's browser actions as an animated GIF. start_recording, then every computer (except screenshot) and navigate action adds a frame, with orange click circles, red drag arrows, action labels (action_summary when given), a progress bar and a Claude watermark. export saves the GIF to ~/Downloads and returns its path. stop_recording keeps frames, clear discards them.", inputSchema: obj({ action: { type: "string", enum: ["start_recording", "stop_recording", "export", "clear"] }, tabId, filename: { type: "string" }, download: { type: "boolean" }, options: { type: "object", properties: { showClickIndicators: { type: "boolean" }, showDragPaths: { type: "boolean" }, showActionLabels: { type: "boolean" }, showProgressBar: { type: "boolean" }, showWatermark: { type: "boolean" }, quality: { type: "number", description: "1-30, lower = better colours, slower (default 10)" } } } }, ["action"]) },
-  { name: "ask_user_to_sign_in", description: "Use when a site needs a password or a 2-step code (Pilot never types those). Sends the user a Mac notification; clicking it brings this tab in front of them so Chrome fills their saved password and they press Sign in. Waits up to ~3 minutes until they are signed in, minimizes the window again and returns signedIn; if it returns waiting, call it again. Also tell the user in chat which site is waiting.", inputSchema: obj({ tabId, why: { type: "string", description: "One short line for the notification: what Claude is doing on that site." } }, ["tabId"]) },
+  { name: "ask_user_to_sign_in", description: "Use when a site needs a password or a 2-step code (Pilot never types those). Sends the user a notification; clicking it brings this tab in front of them so Chrome fills their saved password and they press Sign in. Waits up to ~3 minutes until they are signed in, minimizes the window again and returns signedIn; if it returns waiting, call it again. Also tell the user in chat which site is waiting.", inputSchema: obj({ tabId, why: { type: "string", description: "One short line for the notification: what Claude is doing on that site." } }, ["tabId"]) },
   { name: "handle_dialog", description: "Accept or dismiss an alert/confirm/prompt that the page opened.", inputSchema: obj({ tabId, accept: { type: "boolean" }, promptText: { type: "string" } }, ["tabId"]) },
   { name: "resize_window", description: "Emulate a viewport for responsive checks (pages normally keep the real window's size, which looks natural to sites). width/height, or device: iphone, iphone-pro-max, android, ipad (phone size, retina, touch, mobile user agent), or width/height with mobile: true. Applies to one tab (default: the tab this session used last). reset: true goes back to the real size; do that when done.", inputSchema: obj({ tabId, width: { type: "number" }, height: { type: "number" }, device: { type: "string", enum: ["iphone", "iphone-pro-max", "android", "ipad"] }, mobile: { type: "boolean" }, deviceScaleFactor: { type: "number" }, reset: { type: "boolean" } }) },
   { name: "wait_for", description: "Wait until text shows up on the page (text), goes away (textGone), a network response whose URL contains `url` arrives, or just `time` seconds pass. timeout: seconds (default 30, max 180).", inputSchema: obj({ tabId, text: { type: "string" }, textGone: { type: "string" }, url: { type: "string" }, time: { type: "number" }, timeout: { type: "number" } }) },
   { name: "emulate", description: "Change what the page sees, for one tab (kept until reset): CSS media (colorScheme light/dark, reducedMotion reduce/no-preference, contrast more/no-preference, forcedColors active/none, media screen/print), network (offline, latencyMs, downloadKbps, uploadKbps), geolocation {latitude, longitude, accuracy}, timezone (IANA, e.g. Asia/Riyadh), locale (e.g. ar-SA), userAgent, blockUrls (URL patterns with * to block, e.g. *.doubleclick.net*). null clears one setting; reset: true clears all.", inputSchema: obj({ tabId, colorScheme: { type: ["string", "null"] }, reducedMotion: { type: ["string", "null"] }, contrast: { type: ["string", "null"] }, forcedColors: { type: ["string", "null"] }, media: { type: ["string", "null"] }, offline: { type: ["boolean", "null"] }, latencyMs: { type: ["number", "null"] }, downloadKbps: { type: ["number", "null"] }, uploadKbps: { type: ["number", "null"] }, geolocation: { type: ["object", "null"] }, timezone: { type: ["string", "null"] }, locale: { type: ["string", "null"] }, userAgent: { type: ["string", "null"] }, blockUrls: { type: ["array", "null"], items: { type: "string" } }, reset: { type: "boolean" } }) },
   { name: "page_screenshot", description: "Save a screenshot as a file (PNG by default): the visible part, the whole scrollable page (fullPage: true) or one element (ref). Returns where it was saved plus a small preview. scale: css (default, 1 px per CSS px) or device (retina). path: where to save (a folder or a file under Documents, Downloads, Desktop, Pictures or a temp folder; default ~/Downloads). For clicking use computer screenshot instead.", inputSchema: obj({ tabId, fullPage: { type: "boolean" }, ref: { type: "string" }, format: { type: "string", enum: ["png", "jpeg", "webp"] }, scale: { type: "string", enum: ["css", "device"] }, path: { type: "string" } }) },
   { name: "save_pdf", description: "Save the page as a PDF file (default ~/Downloads, or path). If Chrome can't print here it saves an image PDF of the whole page.", inputSchema: obj({ tabId, landscape: { type: "boolean" }, printBackground: { type: "boolean" }, path: { type: "string" } }) },
-  { name: "drop", description: "Drop local files (absolute paths, any size) and/or data ({\"text/plain\": \"hi\", \"text/uri-list\": \"https://...\"}) onto an element, as if dragged in from Finder. Target by ref or coordinate.", inputSchema: obj({ tabId, ref: { type: "string" }, coordinate: coord, paths: { type: "array", items: { type: "string" } }, data: { type: "object" } }) },
+  { name: "drop", description: "Drop local files (absolute paths, any size) and/or data ({\"text/plain\": \"hi\", \"text/uri-list\": \"https://...\"}) onto an element, as if dragged in from the desktop. Target by ref or coordinate.", inputSchema: obj({ tabId, ref: { type: "string" }, coordinate: coord, paths: { type: "array", items: { type: "string" } }, data: { type: "object" } }) },
   { name: "fill_form", description: "Fill several fields in one call: fields = [{ref, value, type?}] (type checkbox/radio takes \"true\"/\"false\"; a select takes the option text or value; a multi-select takes a list). Stops at the first field that fails.", inputSchema: obj({ tabId, fields: { type: "array", items: { type: "object", properties: { ref: { type: "string" }, name: { type: "string" }, type: { type: "string" }, value: {} }, required: ["ref", "value"] } } }, ["fields"]) },
   { name: "downloads", description: "This profile's recent downloads (file path, state, size). wait: true waits until the newest download started after `since` (ISO time or ms; default: now) has finished, up to timeout seconds (default 120): click the download link first, then call this.", inputSchema: obj({ wait: { type: "boolean" }, since: { type: ["string", "number"] }, timeout: { type: "number" }, limit: { type: "number" } }) },
   { name: "run_script", description: "Run a JavaScript snippet that drives Pilot step by step with logic: loops, conditions, retries, many pages. It has no access to files, other programs or the network. It gets `pilot(toolName, input)` (any Pilot tool, returns its result), `tabId` (this session's last tab), `sleep(ms)` and `log(...)`. Write a function body with `return` (or an async function). Every step still goes through Pilot's safety rules. Use it when browser_batch isn't enough (like Playwright's run_code). timeout: seconds (default 120, max 900).", inputSchema: obj({ code: { type: "string" }, tabId, timeout: { type: "number" } }, ["code"]) },
@@ -207,14 +197,11 @@ function readSmall(p) {
   return { name: path.basename(p), mimeType: MIME[ext] || "application/octet-stream", data: fs.readFileSync(p).toString("base64") };
 }
 // Files Claude may put into a page: normal user folders only, never keys, credentials or hidden files.
-const HOME = os.homedir();
-const FILE_ROOTS = ["Documents", "Downloads", "Desktop", "Pictures", "Movies", "Music"].map((d) => path.join(HOME, d))
-  .concat(["/private/tmp", "/tmp", "/private/var/folders", "/var/folders"]);
 function checkLocalFile(p) {
   if (typeof p !== "string" || !path.isAbsolute(p)) throw new Error(`"${p}" must be an absolute path`);
   let real;
-  try { real = fs.realpathSync(p); } catch { throw new Error(`${p} does not exist`); }
-  const inRoot = FILE_ROOTS.some((r) => real === r || real.startsWith(r + path.sep));
+  try { real = fs.realpathSync.native(p); } catch { throw new Error(`${p} does not exist`); }
+  const inRoot = inRoots(real);
   const segs = real.split(path.sep).filter(Boolean);
   const secret = segs.some((x) => x.startsWith(".")) ||
     /(^|[._-])(id_rsa|id_ed25519|id_ecdsa|credentials?|secrets?|private[._-]?key)([._-]|$)|\.(pem|key|p12|pfx|keychain(-db)?|kdbx|ovpn)$/i.test(path.basename(real));
@@ -243,7 +230,8 @@ async function saveFiles(r, wantPath) {
   }
   if (!r || !r.__file) return r;
   let out = outPath(wantPath, r.__file.name);
-  if (fs.existsSync(out)) out = out.replace(/(\.[^.\/]+)?$/, (m) => `-${Date.now()}${m}`);
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  if (fs.existsSync(out)) out = out.replace(/(\.[^.\\/]+)?$/, (m) => `-${Date.now()}${m}`);
   fs.writeFileSync(out, Buffer.from(r.__file.data, "base64"));
   const rest = { ...r };
   delete rest.__file;
@@ -253,11 +241,11 @@ async function saveFiles(r, wantPath) {
 function outPath(want, name) {
   if (!want) return path.join(os.homedir(), "Downloads", name);
   if (typeof want !== "string" || !path.isAbsolute(want)) throw new Error(`path "${want}" must be absolute`);
-  const isDir = want.endsWith("/") || (fs.existsSync(want) && fs.statSync(want).isDirectory());
+  const isDir = (want.endsWith("/") || want.endsWith(path.sep)) || (fs.existsSync(want) && fs.statSync(want).isDirectory());
   const dir = isDir ? want : path.dirname(want);
   let real;
-  try { real = fs.realpathSync(dir); } catch { throw new Error(`folder ${dir} does not exist`); }
-  const ok = FILE_ROOTS.some((r0) => real === r0 || real.startsWith(r0 + path.sep)) && !real.split(path.sep).some((x) => x.startsWith("."));
+  try { real = fs.realpathSync.native(dir); } catch { throw new Error(`folder ${dir} does not exist`); }
+  const ok = inRoots(real) && !real.split(path.sep).some((x) => x.startsWith("."));
   if (!ok) throw new Error(`${want}: Claude saves files only under Documents, Downloads, Desktop, Pictures, Movies, Music or a temp folder`);
   return isDir ? path.join(real, name) : path.join(real, path.basename(want));
 }
@@ -340,6 +328,7 @@ function redactResult(name, args, r) {
 // Screenshot to show the user: saved next to the GIFs in ~/Downloads.
 function saveShot(name, args, r) {
   if (name !== "computer" || !args.save_to_disk || !r || !r.image) return r;
+  fs.mkdirSync(path.join(os.homedir(), "Downloads"), { recursive: true });
   const out = path.join(os.homedir(), "Downloads", `screenshot-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`);
   fs.writeFileSync(out, Buffer.from(r.image.data, "base64"));
   return { ...r, savedTo: out };
@@ -531,8 +520,8 @@ rl.on("line", async (line) => {
     return reply(id, {
       protocolVersion: (params && params.protocolVersion) || "2025-06-18",
       capabilities: { tools: {} },
-      serverInfo: { name: "pilot", version: "1.0.0" },
-      instructions: `Drives the user's real Chrome profile ${argEmail} (its logins) through the "Pilot" extension, like Claude in Chrome. Claude's tabs live in a minimized window that never takes focus. Start with tabs_context or tabs_create, then read_page/find/screenshot, then computer/form_input. Prefer refs from find/read_page over guessed coordinates. Refs inside iframes look like ref_<frame>-<n> and work with every tool that takes a ref; javascript_tool runs in the top page only. Use browser_batch whenever you can predict two or more steps, and run_script when the steps need logic (loops, conditions, several tabs at once with Promise.all: different tabs run in parallel). Playwright-style tools are here too: wait_for (text, text gone, a network response, time), fill_form, drop (files or data, any size), page_screenshot (full page or one element, saved as a file), save_pdf, emulate (dark mode, print, reduced motion, offline/slow network, location, time zone, language, user agent, blocked URLs), resize_window device (iphone, android, ipad), downloads (wait for a file), read_network_requests with headers and bodies. If Chrome or this profile is closed, the first call opens it in the background by itself. On social, marketplace and search sites (LinkedIn, Instagram, X, Upwork, Google search...) actions are spaced out and capped per minute; don't try to work around that. Many of these sites restrict automation in their terms: do only what the user asked for there, never bulk actions. Banking, payments, crypto and trading sites are blocked: the user does those themselves. If a call says the user stopped Claude (toolbar button), stop and ask them. While Claude works, Chrome shows a yellow "started debugging this browser" bar; it goes away 2 minutes after the last action. When the task is done, close every tab you opened (tabs_close): Pilot closes Claude's window by itself after 2 idle minutes (Claude's leftover pages after 30), and a profile the user isn't using then shuts down; the next call opens it again in the background. Signed out of a site that offers "Continue/Sign in with Google": click it and, on Google's account page (often a popup: tabs_context lists it as popupFromClaude), pick only this profile's own account ${argEmail}, never another. Stop and ask the user instead when Google asks for a password or a 2-step code, when a screen asks to give the site access to the Google account for the first time, or when continuing would create a new account on the site. A site that needs a username and password is the user's to sign in to: Pilot refuses to type into password, code and card fields, so call ask_user_to_sign_in on that tab (it notifies them and waits) and tell them in chat which site it is.`,
+      serverInfo: { name: "pilot", version: "1.1.0" },
+      instructions: `Drives the user's real ${BROWSER} profile ${ME.email} (its logins) through the "Pilot" extension, like Claude in Chrome. Claude's tabs live in a minimized window that never takes focus. Start with tabs_context or tabs_create, then read_page/find/screenshot, then computer/form_input. Prefer refs from find/read_page over guessed coordinates. Refs inside iframes look like ref_<frame>-<n> and work with every tool that takes a ref; javascript_tool runs in the top page only. Use browser_batch whenever you can predict two or more steps, and run_script when the steps need logic (loops, conditions, several tabs at once with Promise.all: different tabs run in parallel). Playwright-style tools are here too: wait_for (text, text gone, a network response, time), fill_form, drop (files or data, any size), page_screenshot (full page or one element, saved as a file), save_pdf, emulate (dark mode, print, reduced motion, offline/slow network, location, time zone, language, user agent, blocked URLs), resize_window device (iphone, android, ipad), downloads (wait for a file), read_network_requests with headers and bodies. If Chrome or this profile is closed, the first call opens it in the background by itself. On social, marketplace and search sites (LinkedIn, Instagram, X, Upwork, Google search...) actions are spaced out and capped per minute; don't try to work around that. Many of these sites restrict automation in their terms: do only what the user asked for there, never bulk actions. Banking, payments, crypto and trading sites are blocked: the user does those themselves. If a call says the user stopped Claude (toolbar button), stop and ask them. While Claude works, Chrome shows a yellow "started debugging this browser" bar; it goes away 2 minutes after the last action. When the task is done, close every tab you opened (tabs_close): Pilot closes Claude's window by itself after 2 idle minutes (Claude's leftover pages after 30), and a profile the user isn't using then shuts down; the next call opens it again in the background. Signed out of a site that offers "Continue/Sign in with Google": click it and, on Google's account page (often a popup: tabs_context lists it as popupFromClaude), pick only this profile's own account ${argEmail}, never another. Stop and ask the user instead when Google asks for a password or a 2-step code, when a screen asks to give the site access to the Google account for the first time, or when continuing would create a new account on the site. A site that needs a username and password is the user's to sign in to: Pilot refuses to type into password, code and card fields, so call ask_user_to_sign_in on that tab (it notifies them and waits) and tell them in chat which site it is.`,
     });
   }
   if (method === "ping") return reply(id, {});
