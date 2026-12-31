@@ -114,6 +114,7 @@ export async function chrome(home, st, { udd = "udd", headed = false, ext = true
   if (FF) return firefox({ exe: EXE, home, env: envFor(home), dir, st, headed: headed || !!process.env.HEADED, ext });
   // Brave asks where to save every file; the install steps turn that off. (prefs: what a user could have set.)
   const p0 = path.join(dir, "Default", "Preferences"); if (!prefs && BROWSER === "brave") prefs = { download: { prompt_for_download: false } };
+  if (!prefs && BROWSER === "vivaldi") prefs = { vivaldi: { downloads: { start_automatically: true }, startup: { has_seen_feature: 99 } }, extensions: { ui: { developer_mode: true } } };
   if (prefs && !fs.existsSync(p0)) { fs.mkdirSync(path.dirname(p0), { recursive: true }); fs.writeFileSync(p0, JSON.stringify(prefs)); }
   linkManifest(home, dir);
   const args0 = [`--user-data-dir=${dir}`, "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", ...((headed && !process.env.HEADLESS) || process.env.HEADED ? [] : ["--headless=new"]), ...(WIN ? ["--do-not-de-elevate"] : []), "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "--ignore-certificate-errors", "--window-size=1440,900",
@@ -125,7 +126,7 @@ export async function chrome(home, st, { udd = "udd", headed = false, ext = true
   if (ext) {
     // Developer mode on, like after the real install steps: without it Chrome switches the extension off on a reload
     const { targetId } = await c.send("Target.createTarget", { url: "chrome://extensions" }); const { sessionId } = await c.send("Target.attachToTarget", { targetId, flatten: true });
-    await until(async () => (await c.send("Runtime.evaluate", { expression: "typeof chrome.developerPrivate==='object' && chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true}).then(()=>true)", awaitPromise: true, returnByValue: true }, sessionId).catch(() => ({ result: {} }))).result?.value, 5000); await c.send("Target.closeTarget", { targetId });
+    await until(async () => (await c.send("Runtime.evaluate", { expression: "typeof chrome.developerPrivate==='object' && chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true}).then(()=>true)", awaitPromise: true, returnByValue: true }, sessionId).catch(() => ({ result: {} }))).result?.value, 5000) || console.log("developer mode could not be switched on"); await c.send("Target.closeTarget", { targetId });
     // What the "Load unpacked" button does. Kept by the browser when it restarts with the same folder.
     const r = await c.send("Extensions.loadUnpacked", { path: path.join(home, "Pilot", "extension") }); if (r.id !== EXT_ID) throw new Error("wrong extension id " + r.id);
   }

@@ -439,7 +439,7 @@ async function drawn(tabId) {
   const ready = async (ms) => {
     for (const end = Date.now() + ms; Date.now() < end; await wait(100)) {
       const t = await chrome.tabs.get(tabId).catch(() => null);
-      if (!t || (t.width > 0 && t.status === "complete")) return true;
+      if (!t || (t.width > 0 && (t.url || t.status === "complete"))) return true;
     }
     return false;
   };
@@ -649,6 +649,7 @@ async function attach(tabId) {
   }
   if (attaching.has(tabId)) return attaching.get(tabId);
   const p = (async () => {
+    await drawn(tabId);
     try {
       await chrome.debugger.attach({ tabId }, "1.3");
     } catch (e) {
@@ -1450,7 +1451,36 @@ async function point(tabId, a) {
 function input(tabId, method, params, ms) {
   const s = dbg.get(tabId);
   if (s && s.dialog) return Promise.resolve({ dialog: true });
-  return untilDialog(tabId, cdp(tabId, method, params, ms));
+  return untilDialog(tabId, vivaldi ? inVivaldi(tabId, method, params, ms) : cdp(tabId, method, params, ms));
+}
+// In Vivaldi all tabs of a window share one keyboard: what is typed can land in another tab that was clicked meanwhile (two
+// Claude sessions at once). So one action at a time, each in its own tab brought to the front of Claude's window first.
+// Input can also wait forever in a minimized window there: after a few seconds the window is shown without the focus.
+let vivTab = null;
+let vivChain = Promise.resolve();
+function inVivaldi(tabId, method, params, ms) {
+  const act = async () => {
+    if (vivTab !== tabId) {
+      await chrome.tabs.update(tabId, { active: true });
+      await drawn(tabId);
+      vivTab = tabId;
+    }
+    let raised = null;
+    const late = setTimeout(async () => {
+      const t = await chrome.tabs.get(tabId).catch(() => null);
+      if (t) await chrome.windows.update((raised = t.windowId), { state: "normal", focused: false }).catch(() => {});
+    }, 2500);
+    try {
+      return await cdp(tabId, method, params, ms);
+    } finally {
+      clearTimeout(late);
+      if (raised) await keepMinimized(raised);
+    }
+  };
+  const p = vivChain.then(act);
+  // A click that opens a dialog is only answered once the dialog is: don't hold up the other tabs for it.
+  vivChain = Promise.race([p.then(() => {}, () => {}), vivChain.then(() => wait(8000))]);
+  return p;
 }
 function untilDialog(tabId, p) {
   const s = dbg.get(tabId);
@@ -1559,15 +1589,16 @@ async function pressCombo(tabId, combo) {
 const images = new Map();
 let imageSeq = 0;
 
-// Off macOS a page in a minimized window may draw nothing by itself, and a picture waits forever for the next frame.
+// A page in a minimized window may draw nothing by itself (Vivaldi, and any browser off macOS), and a picture then waits
+// forever for the next frame.
 // Asking again makes most browsers draw one. Opera on Windows also has to be told the page is active; when even that
 // doesn't help, the window comes up for a moment without taking the focus.
 async function shot(tabId, params, ms) {
-  if (IS_MAC || chrome.debugger.CANNOT) return cdp(tabId, "Page.captureScreenshot", params, ms);
+  if (chrome.debugger.CANNOT) return cdp(tabId, "Page.captureScreenshot", params, ms);
   const t0 = Date.now(), asked = [];
   let raised = null;
   try {
-    for (let wait = 500, i = 0; ; wait = Math.min(2000, wait * 2), i++) {
+    for (let wait = IS_MAC ? 3000 : 500, i = 0; ; wait = Math.min(2000, wait * 2), i++) {
       asked.push(cdp(tabId, "Page.captureScreenshot", params, Math.max(1000, t0 + ms - Date.now())));
       asked.at(-1).catch(() => {});
       const r = await Promise.race([...asked, new Promise((res) => setTimeout(res, wait))]);
@@ -1996,7 +2027,10 @@ const commands = {
       if (t.windowId === win)
         await serialWin(async () => {
           const left = (await chrome.tabs.query({ windowId: t.windowId })).filter((x) => !closing.has(x.id));
-          if (!left.length) await chrome.tabs.create({ windowId: t.windowId, url: "about:blank", active: false });
+          if (!left.length) {
+            const blank = await chrome.tabs.create({ windowId: t.windowId, url: "about:blank", active: vivaldi === true });
+            await drawn(blank.id);
+          }
         });
       claimed.delete(tabId);
       await chrome.tabs.remove(tabId);
@@ -2611,7 +2645,7 @@ const commands = {
       const d = list[0];
       if (d && d.state === "complete") return { download: fmt(d) };
       // No file name yet: the browser is asking the user where to save it, and that window holds up the page.
-      if (d && d.state === "in_progress" && !d.filename && Date.now() - new Date(d.startTime).getTime() > 4000) throw new Error(`the browser is asking where to save the file, and only the user can answer: ask them to choose in the Save window. To stop the question: the browser's settings, Downloads, turn off "Ask where to save each file before downloading" (Brave has it on from the start).`);
+      if (d && d.state === "in_progress" && !d.filename && Date.now() - new Date(d.startTime).getTime() > 4000) throw new Error(`the browser is asking where to save the file, and only the user can answer: ask them to choose in the Save window. To stop the question: the browser's settings, Downloads, turn off "Ask where to save each file before downloading" (Brave and Vivaldi ask from the start).`);
       if (d && d.state === "interrupted") throw new Error(`download failed: ${d.error} (${d.filename || d.url})`);
       await sleep(500);
     }

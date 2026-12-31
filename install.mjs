@@ -91,7 +91,9 @@ Now in ${chromium.length > 1 ? "the browser" : BROWSERS[chromium[0]].name}, in t
   2. Turn on "Developer mode"
   3. Click "Load unpacked" and choose: ${path.join(APP, "extension")}${done.includes("brave") ? `
   4. In Brave, open brave://settings/downloads and turn off "Ask where to save each file before downloading",
-     or every download waits for you in a Save window.` : ""}`);
+     or every download waits for you in a Save window.` : ""}${done.includes("vivaldi") ? `
+  4. In Vivaldi, open Settings, Downloads and turn on "Save Files to Default Location Without Asking",
+     or every download waits for you.` : ""}`);
 if (done.includes("firefox")) say(`
 For Firefox instead:
   1. Open about:debugging#/runtime/this-firefox
