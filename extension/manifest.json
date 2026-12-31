@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Pilot",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minimum_chrome_version": "120",
   "description": "Let Claude Code use your real Chrome: a local bridge with no extra login and no server.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxx8JuT1T1Sn/oxGhi3iXycmy47q51No8FUcTqo9ilnyH/Mx0jXbOOvtH1K0+Gpj7fnjQNqEUI4f9IPLOnX/t/N5B5Z6amoYvUJV0autf0tBXi16480x25nOcz93+/uz4fBhILiGQ4F26vQ11v8tXG9PcVF5rdimSadmPZ7oQn9I3Uo3U0+tIfK3n3D8J7Z7ndW3Ygxaa2zWetsv88HlC9eoDjZPZmK9aAphAZQo0PtGudYJX3iEprUZNtXMtNg78V3M2dom5sjv3Z54xtm+E3cdvq1pIUOQC/8nMlatE7l1vjB7WWpuW9nKcwCPoPFmSrsklN4WjUv23noskkSIQZQIDAQAB",

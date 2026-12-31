@@ -59,7 +59,8 @@ It works the same way for one-time codes. The first time, macOS may ask you to a
 **Works next to you**
 
 - Claude has its own minimized window. Links that open a new tab open in the background too
-- Several Claude sessions can share a profile, and each one knows which tabs it opened
+- Claude can work in several tabs, and in several Chrome profiles, at the same time
+- Several Claude sessions can share a profile too, and each one knows which tabs it opened
 - Ask Claude to work on a tab you already have open, and Pilot moves it to Claude's window
 - It cleans up. Claude's empty window closes after 2 idle minutes and its leftover pages after 30
 
@@ -80,7 +81,7 @@ It works the same way for one-time codes. The first time, macOS may ask you to a
 
 - iPhone, Android and iPad sizes, with real touch
 - Dark mode, reduced motion, print view
-- Slow or offline network, location, time zone, language
+- Slow or offline network, time zone, language, and location on sites you have allowed to see it
 - Console errors and network requests, with headers and bodies
 
 **Saves time**
