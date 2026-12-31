@@ -47,7 +47,7 @@ else await test("dialogs: alert, confirm, prompt", async () => {
   let again = 0; // Vivaldi now and then closes a dialog by itself. Pilot says so, and the step is done once more, as Claude would.
   const step = async (button, answer, want) => { for (let i = 0; ; i++) {
     const a = await act("left_click", { ref: await ref(button) }); ok(/dialog is open/.test(a.dialog), JSON.stringify(a)); if (!i && want === "alert done") await fails(act("screenshot"), /handle_dialog/);
-    try { await m.call("handle_dialog", T(answer)); } catch (e) { if (BROWSER !== "vivaldi" || i || !/closed before this answer/.test(e.message)) throw e; again++; continue; } return has(want); } };
+    try { await m.call("handle_dialog", T(answer)); } catch (e) { if (BROWSER !== "vivaldi" || i || !/closed before this answer/.test(e.message)) throw e; again++; continue; } await until(async () => (await log()).includes(want), 2000); return has(want); /* the page goes on a moment after the answer */ } };
   await step("alert button", { accept: true }, "alert done"); await step("confirm button", { accept: false }, "confirm false"); await step("prompt button", { accept: true, promptText: "sam" }, "prompt sam");
   return again ? `${again} closed by the browser itself, done again` : undefined;
 });
