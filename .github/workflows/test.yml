@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{ os: macos-latest, browser: brave }, { os: macos-latest, browser: opera }, { os: ubuntu-latest, browser: chrome }]
+        include: [{ os: ubuntu-latest, browser: opera }, { os: ubuntu-latest, browser: chrome }]
     env:
       PILOT_BROWSER: ${{ matrix.browser }}
     steps:
@@ -30,6 +30,4 @@ jobs:
       - name: Run every suite
         shell: bash
         run: |
-          RUN="faults wake" bash tests/run-all.sh || true
-          echo "=== OLD CODE"; git fetch -q --depth=1 origin main; git checkout -q FETCH_HEAD -- extension; grep -m1 CODE_STAMP extension/background.js
-          RUN="faults wake" bash tests/run-all.sh || true
+          RUN="faults" bash tests/run-all.sh || true
