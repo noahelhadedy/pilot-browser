@@ -400,6 +400,19 @@ async function agentWindowId() {
 // A minimized window opens at the size of the whole screen (2528 px wide on a big display): pages then
 // render huge and screenshots get squeezed. Give it a common laptop size, keeping it minimized.
 const AGENT_WIN = { width: 1440, height: 900 };
+// Where Claude's window goes in Vivaldi, which has to show it. Not always the same place: macOS stops drawing a window that
+// another one covers completely, and two profiles' windows would do that to each other.
+const spot = () => ({ left: 20 + Math.round(Math.random() * 200), top: 40 + Math.round(Math.random() * 120), width: AGENT_WIN.width, height: AGENT_WIN.height });
+// On macOS Vivaldi sometimes makes a window that was asked for minimized 0 x 0 big, and nothing in it ever loads.
+async function hasSize(winId) {
+  for (let i = 0; i < 4; i++) {
+    const w = await chrome.windows.get(winId).catch(() => null);
+    if (!w || w.state !== "normal" || (w.width > 300 && w.height > 200)) return;
+    if (i === 2) await chrome.windows.update(winId, { state: "minimized" }).then(() => sleep(400)).then(() => chrome.windows.update(winId, { state: "normal", focused: false })).catch(() => {});
+    await chrome.windows.update(winId, spot()).catch(() => {});
+    await sleep(300);
+  }
+}
 async function fitWindow(winId) {
   const w = await chrome.windows.get(winId);
   const before = { state: w.state, width: w.width, height: w.height };
@@ -408,8 +421,6 @@ async function fitWindow(winId) {
     const w2 = await chrome.windows.get(winId);
     if (w2.state !== "minimized") await keepMinimized(winId);
   }
-  // macOS stops drawing a window that another one covers completely. Two profiles' windows of the same size in the same place would do that.
-  if (vivaldi && IS_MAC) await chrome.windows.update(winId, { left: 20 + Math.round(Math.random() * 200), top: 40 + Math.round(Math.random() * 120) }).catch(() => {});
   const w3 = await chrome.windows.get(winId);
   return { before, after: { state: w3.state, width: w3.width, height: w3.height } };
 }
@@ -461,8 +472,10 @@ async function drawn(tabId) {
     return false;
   };
   if (await ready(1500)) return;
+  await chrome.tabs.get(tabId).then((t) => hasSize(t.windowId)).catch(() => {});
+  if (await ready(1000)) return;
   const t = await chrome.tabs.get(tabId).catch(() => null);
-  if (t) await chrome.windows.update(t.windowId, { state: "normal", focused: false }).catch(() => {});
+  if (t) await chrome.windows.update(t.windowId, { state: "normal", focused: false }).then(() => sleep(300)).then(() => hasSize(t.windowId)).catch(() => {});
   await ready(8000);
 }
 const newAgentTab = () => serialWin(() => vivTurn(newAgentTabNow));
@@ -483,7 +496,8 @@ async function newAgentTabNow() {
     stayDown(win);
     return id;
   }
-  const w = await chrome.windows.create({ url: "about:blank", focused: false, state: "minimized" });
+  const viv = (await browserName()) === "vivaldi";
+  const w = await chrome.windows.create({ url: "about:blank", focused: false, ...(viv ? spot() : { state: "minimized" }) });
   await chrome.storage.local.set({ agentWin: w.id });
   await drawn(w.tabs[0].id);
   await fitWindow(w.id).catch(() => {});
@@ -1539,6 +1553,7 @@ async function vivUp(winId) {
     await chrome.windows.update(winId, { state: "normal", focused: false }).catch(() => {});
     await sleep(300);
   }
+  await hasSize(winId);
   keepMinimized(winId);
 }
 function untilDialog(tabId, p) {
