@@ -2725,6 +2725,7 @@ const commands = {
     await chrome.storage.local.set({ views });
     let small = null;
     if (dbg.has(tabId)) {
+      const was = (await layout(tabId).catch(() => null)) || {};
       if (had && (had.mobile || had.userAgent) && !(view && view.mobile)) {
         await applyView(tabId, null);
         if (had.userAgent) await applyAgent(tabId, view, ((await chrome.storage.local.get("emus")).emus || {})[tabId]);
@@ -2734,7 +2735,13 @@ const commands = {
       if (!view) {
         // A window too small to work in gets the same bigger page as when Claude first opened the tab.
         const w = await chrome.tabs.get(tabId).then((t) => chrome.windows.get(t.windowId)).catch(() => null);
-        if (m && (m.cw < MIN_NATURAL.width || m.ch < MIN_NATURAL.height) && !(w && w.type === "popup")) {
+        // A minimized window can answer with the old size for a while, and then turn out to have none at all (Opera on Windows).
+        const old = (x) => !x || (had && x.cw === was.cw && x.ch === was.ch);
+        for (let i = 0; i < 10 && old(m); i++) {
+          await sleep(100);
+          m = await layout(tabId).catch(() => null);
+        }
+        if ((old(m) || m.cw < MIN_NATURAL.width || m.ch < MIN_NATURAL.height) && !(w && w.type === "popup")) {
           await applyView(tabId, (small = { ...ROOMY }));
           m = await layout(tabId).catch(() => null);
         }
