@@ -140,8 +140,15 @@ const fold = (p) => (WIN ? p.toLowerCase() : p);
 export const inRoots = (real) => FILE_ROOTS.some((r) => fold(real) === fold(r) || fold(real).startsWith(fold(r) + path.sep));
 
 export function which(name) {
-  try {
-    const out = execFileSync(WIN ? "where.exe" : "/usr/bin/which", [name], { stdio: ["ignore", "pipe", "ignore"] }).toString().split(/\r?\n/).filter(Boolean);
-    return (WIN && (out.find((p) => /\.exe$/i.test(p)) || out.find((p) => /\.(cmd|bat)$/i.test(p)))) || out[0] || null;
-  } catch { return null; }
+  if (WIN) {
+    // Not where.exe: it answers in the console's old alphabet, so a user folder named in Arabic comes back as question marks.
+    const dirs = String(process.env.PATH || "").split(";").map((d) => d.trim().replace(/^"|"$/g, "")).filter(Boolean);
+    for (const ext of [".exe", ".cmd", ".bat"])
+      for (const d of dirs) {
+        const p = path.join(d, name + ext);
+        try { if (fs.statSync(p).isFile()) return p; } catch {}
+      }
+    return null;
+  }
+  try { return execFileSync("/usr/bin/which", [name], { stdio: ["ignore", "pipe", "ignore"] }).toString().split("\n").filter(Boolean)[0] || null; } catch { return null; }
 }

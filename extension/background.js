@@ -17,7 +17,8 @@ const CODE_STAMP = "1.1.0.0";
 const IDLE_DETACH_MS = 2 * 60 * 1000; // the yellow "debugging" bar goes away 2 min after Claude stops
 const FRAME_MAX_W = 1280; // screenshots are scaled to fit this frame; Claude's coordinates use the frame
 const FRAME_MAX_H = 900;
-const MIN_NATURAL = { width: 1000, height: 600 }; // a smaller real window gets an emulated 1280x860 viewport
+const MIN_NATURAL = { width: 1000, height: 600 }; // a smaller real window gets an emulated viewport of the size below
+const ROOMY = { width: 1280, height: 860 };
 let port = null;
 let retryTimer = null;
 const CANNOT = chrome.debugger.CANNOT || { emulate: [] }; // Firefox: what it has no way to do (see firefox.js)
@@ -683,7 +684,7 @@ async function attach(tabId) {
     const tw = await chrome.tabs.get(tabId).then((t) => chrome.windows.get(t.windowId)).catch(() => null);
     const isPopup = !!tw && tw.type === "popup";
     if (v || (!isPopup && (m.cw < MIN_NATURAL.width || m.ch < MIN_NATURAL.height))) {
-      const e = v || { width: 1280, height: 860 };
+      const e = v || { ...ROOMY };
       await applyView(tabId, e);
       m = await layout(tabId).catch(() => ({ cw: e.width, ch: e.height }));
     }
@@ -1458,6 +1459,11 @@ async function point(tabId, a) {
 }
 // Input (and page scripts) after an action that opens alert()/confirm() don't finish until the dialog is
 // closed: stop waiting as soon as one opens, resolving { dialog: true }.
+// Leave without the question: the page doesn't get to ask.
+function dontAsk(tabId) {
+  const func = () => window.addEventListener("beforeunload", (e) => e.stopImmediatePropagation(), true);
+  return chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func, world: "MAIN", injectImmediately: true }).catch(() => {});
+}
 // Would the page (or a frame in it) ask "Leave site?"? Like the browser: only when something was clicked or typed there.
 async function unsaved(tabId) {
   if (!(dbg.get(tabId) || {}).used) return false;
@@ -1466,7 +1472,9 @@ async function unsaved(tabId) {
     e.initEvent("beforeunload", false, true);
     return !window.dispatchEvent(e) || !!e.returnValue;
   };
-  const r = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: ask, world: "MAIN", injectImmediately: true }).catch(() => []);
+  const run = (target) => chrome.scripting.executeScript({ target, func: ask, world: "MAIN", injectImmediately: true });
+  // One frame that goes away meanwhile fails the call for all of them: then ask the page alone.
+  const r = await run({ tabId, allFrames: true }).catch(() => run({ tabId })).catch(() => []);
   return r.some((x) => x.result);
 }
 function input(tabId, method, params, ms) {
@@ -2111,8 +2119,11 @@ const commands = {
       if (why) throw new Error(why);
     }
     if (isSlow(s.url) || (!hist && isSlow(url))) await pace(tabId, !hist && isSlow(url) ? url : s.url);
-    // Firefox only asks "Leave site?" after a real click, and Opera on Windows leaves without asking: ask the page itself.
-    if (!force && (chrome.debugger.unsaved ? await chrome.debugger.unsaved(tabId) : BROWSER === "opera" && !IS_MAC && (await unsaved(tabId))))
+    // Firefox only asks "Leave site?" after a real click, Opera on Windows leaves without asking, and Vivaldi crashes when a
+    // tab that asked is closed later: ask the page itself.
+    const askPage = vivaldi || (BROWSER === "opera" && !IS_MAC);
+    if (vivaldi && force) await dontAsk(tabId);
+    if (!force && (chrome.debugger.unsaved ? await chrome.debugger.unsaved(tabId) : askPage && (await unsaved(tabId))))
       throw new Error('The page asked "Leave site? Changes you made may not be saved." so Claude stayed on it. Call navigate again with force: true only if the unsaved input is yours or the user agreed to lose it.');
     const t0 = Date.now();
     if (url === "back") await chrome.tabs.goBack(tabId);
@@ -2200,7 +2211,7 @@ const commands = {
         await noSecretFocus(tabId);
         const parts = text.split("\n");
         for (let i = 0; i < parts.length; i++) {
-          if (parts[i]) await input(tabId, "Input.insertText", { text: parts[i] }, 20000 + parts[i].length / 2); // very long Arabic text can take half a minute on a slow Mac
+          if (parts[i]) await input(tabId, "Input.insertText", { text: parts[i] }, 20000 + parts[i].length); // very long Arabic text can take half a minute on a slow Mac, two on a slow Windows laptop
           if (i < parts.length - 1) await pressCombo(tabId, "Enter");
         }
         await settle(tabId);
@@ -2711,17 +2722,26 @@ const commands = {
       views[tabId] = view;
     }
     await chrome.storage.local.set({ views });
+    let small = null;
     if (dbg.has(tabId)) {
       if (had && (had.mobile || had.userAgent) && !(view && view.mobile)) {
         await applyView(tabId, null);
         if (had.userAgent) await applyAgent(tabId, view, ((await chrome.storage.local.get("emus")).emus || {})[tabId]);
       }
       await applyView(tabId, view);
-      if (!view) await reapplyEmu(tabId);
-      const m = await layout(tabId).catch(() => null);
+      let m = await layout(tabId).catch(() => null);
+      if (!view) {
+        // A window too small to work in gets the same bigger page as when Claude first opened the tab.
+        const w = await chrome.tabs.get(tabId).then((t) => chrome.windows.get(t.windowId)).catch(() => null);
+        if (m && (m.cw < MIN_NATURAL.width || m.ch < MIN_NATURAL.height) && !(w && w.type === "popup")) {
+          await applyView(tabId, (small = { ...ROOMY }));
+          m = await layout(tabId).catch(() => null);
+        }
+        await reapplyEmu(tabId);
+      }
       if (m && dbg.get(tabId)) dbg.get(tabId).frame = frameFor(m.cw, m.ch);
     }
-    return view ? { tabId, viewport: { width: view.width, height: view.height, ...(view.mobile ? { mobile: true, deviceScaleFactor: view.deviceScaleFactor } : {}), ...(view.device ? { device: view.device } : {}) }, note: view.mobile ? "touch input, mobile layout and a phone user agent are on; clicks arrive as taps. Reload the page if it picked desktop markup on load." : undefined } : { tabId, viewport: "real window size" };
+    return view ? { tabId, viewport: { width: view.width, height: view.height, ...(view.mobile ? { mobile: true, deviceScaleFactor: view.deviceScaleFactor } : {}), ...(view.device ? { device: view.device } : {}) }, note: view.mobile ? "touch input, mobile layout and a phone user agent are on; clicks arrive as taps. Reload the page if it picked desktop markup on load." : undefined } : { tabId, viewport: small || "real window size" };
   },
 };
 
