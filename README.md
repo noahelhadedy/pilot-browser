@@ -6,6 +6,8 @@ Let Claude Code use your real Chrome. It opens pages, reads, clicks, types and t
 
 Everything runs on your Mac. Pilot has no account and no server of its own.
 
+https://github.com/user-attachments/assets/721f29b1-5d27-4914-bdc7-1418f4610b52
+
 ## Why another one
 
 Claude has an official Chrome extension. If you use one Claude account and one Chrome profile, use that: it is easier to install and Anthropic maintains it.
@@ -13,7 +15,7 @@ Claude has an official Chrome extension. If you use one Claude account and one C
 Pilot is for you if you:
 
 - switch between Claude accounts and don't want to sign in again inside Chrome each time
-- keep work, clients and personal life in separate Chrome profiles. Each profile gets its own connection, so Claude can't mix them up
+- use multiple accounts in Chrome, each in its own profile. Each profile gets its own connection, so Claude can't mix them up
 - run several Claude sessions at once, each in its own tabs
 - want to read and change the code
 
@@ -42,22 +44,56 @@ To update, run `git pull` in the folder you cloned, then the installer again.
 
 If Chrome is closed, Pilot opens it in the background when Claude needs it. This only works for profiles that are signed in to Google. For the others, open Chrome first.
 
+## When a site needs you to sign in
+
+Claude doesn't get your password. You do that part, and Pilot makes it quick:
+
+1. A Mac notification says "Claude needs you to sign in", with the site and why Claude is there
+2. Click it and that page comes up in front of you. Chrome can fill in your saved password as usual
+3. Once you are in, the window goes back down and Claude carries on by itself
+
+It works the same way for one-time codes. The first time, macOS may ask you to allow notifications from Chrome. Say yes, or you won't see them.
+
 ## What it can do
 
-| | |
-|---|---|
-| Read | page text, page structure, find an element by describing it, console, network requests |
-| Act | click, type, scroll, drag, fill forms, upload files, answer dialogs |
-| Capture | screenshots, full page or one element, PDF, GIF recording |
-| Test | phone and tablet sizes, dark mode, slow or offline network, location, time zone, language |
-| Automate | several steps in one call, small scripts, tabs in parallel |
+**Works next to you**
+
+- Claude has its own minimized window. Links that open a new tab open in the background too
+- Several Claude sessions can share a profile, and each one knows which tabs it opened
+- Ask Claude to work on a tab you already have open, and Pilot moves it to Claude's window
+- It cleans up. Claude's empty window closes after 2 idle minutes and its leftover pages after 30
+
+**Uses the page**
+
+- Finds things by what they are, like "search bar" or "second product title", in English or Arabic
+- Clicks, types, scrolls, drags, fills whole forms, answers alerts
+- Uploads files or drops them on the page, and waits for downloads to finish
+- Works inside iframes too
+
+**Captures**
+
+- Screenshots of the screen, the full page or one element
+- PDF of any page
+- A GIF of what Claude did, with the clicks marked
+
+**Tests your site**
+
+- iPhone, Android and iPad sizes, with real touch
+- Dark mode, reduced motion, print view
+- Slow or offline network, location, time zone, language
+- Console errors and network requests, with headers and bodies
+
+**Saves time**
+
+- Several steps in one call, and tabs that load in parallel
+- Small scripts with loops and conditions for longer jobs
 
 ## Stay in control
 
 Claude can use every site you are signed in to in that profile. If you want to limit it, make a separate Chrome profile for Claude.
 
 - **Stop button.** Click Pilot in the toolbar and Claude stops at once. Click again to let it work.
-- **Passwords.** Pilot doesn't type, paste or drop anything into password, one-time code and card fields, except on localhost, and hides what is in them from Claude. When a site needs a sign-in, Pilot sends you a notification and waits.
+- **Passwords.** Pilot doesn't type, paste or drop anything into password, one-time code and card fields, except on localhost, and hides what is in them from Claude.
 - **Money.** A built-in list of banking, payment, crypto and trading sites is blocked, and so is any site with "bank" in its address. The list is not complete, so don't rely on it alone.
 - **Secrets.** Tokens and keys are masked in what Claude reads, as far as Pilot can recognise them.
 - **Pace.** On social, marketplace and search sites, actions are spaced out and capped at 30 a minute. Many of these sites restrict automation in their terms, so check before you use Pilot there.
