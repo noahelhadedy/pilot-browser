@@ -53,7 +53,7 @@ const show = (t) => ({ id: t.id, windowId: WIN, index: [...tabs.keys()].indexOf(
 const need = (id) => { const t = tabs.get(id); if (!t) throw new Error(`No tab with id: ${id}`); return t; };
 function gone(t) { if (!tabs.delete(t.id)) return; keep(); if (active === t.id) active = [...tabs.keys()].at(-1) || 0; E.removed.emit(t.id, { windowId: WIN, isWindowClosing: !tabs.size }); }
 const LOST = /(can.t get object|invalid index|-1719|-1728)/i;
-async function js(t, code, ms) { try { return await ask("js", { win: t.win, code }, ms); } catch (e) { if (LOST.test(e.message)) { gone(t); throw new Error(`No tab with id: ${t.id}`); } throw e; } }
+async function js(t, code, ms) { try { return await ask("js", { win: t.win, code }, ms); } catch (e) { if (LOST.test(e.message)) { if ((await ask("ids")).includes(t.win)) throw new Error("Safari shows a message in this window that somebody has to answer. Ask the user to look at Safari."); gone(t); throw new Error(`No tab with id: ${t.id}`); } throw e; } }
 
 const STATE = `(()=>{const q=window.__pilotQ||[];const n=window.__pilotNav||0;return JSON.stringify({u:location.href,r:document.readyState,o:performance.timeOrigin,t:document.title,w:innerWidth,h:innerHeight,n,q:q.splice(0)})})()`;
 const start = (t) => { t.status = "loading"; t.startedAt = Date.now(); E.before.emit({ tabId: t.id, frameId: 0, url: t.url }); };
@@ -70,6 +70,8 @@ async function lookNow(t) {
   if (s.n && s.n !== t.navSeen && !fresh && t.status !== "loading") { t.navSeen = s.n; start(t); }
   if (/^safari-resource:/.test(s.u)) { t.origin = s.o; t.title = s.t; if (t.status === "loading") fail(t, s.t); return t; }
   const url = s.u; Object.assign(t, { title: s.t, w: s.w, h: s.h });
+  // A page asked for earlier that only arrives now (its time is older than the current request) is not the one that was asked for.
+  if (t.asked && (fresh || t.origin === undefined) && (s.o < t.startedAt - 100 || (s.u === "about:blank" && t.url !== "about:blank"))) { t.origin = s.o; return t; }
   if (fresh || t.origin === undefined) {
     if (t.status !== "loading") start(t); t.origin = s.o; t.url = url; t.navSeen = 0; t.landed = true;
     E.committed.emit({ tabId: t.id, frameId: 0, url }); E.updated.emit(t.id, { status: "loading", url }, show(t));
@@ -85,7 +87,8 @@ let busyUntil = 0; (async () => { for (;;) { await sleep(120); if (Date.now() > 
 
 async function open(url, opener) {
   const n = tabs.size; const win = await openWindow({ url: "about:blank", bounds: { x: 80 + n * 24, y: 60 + n * 24, width: 1280, height: 900 } });
-  const t = { id: ++tabNo, win, url: "about:blank", title: "", status: "complete", w: 1280, h: 820, opener }; tabs.set(t.id, t); active = t.id; keep();
+  const later = !!url && url !== "about:blank"; // already on its way, so nobody reads the empty page before it
+  const t = { id: ++tabNo, win, url: later ? url : "about:blank", title: "", status: later ? "loading" : "complete", asked: later, startedAt: Date.now(), w: 1280, h: 820, opener }; tabs.set(t.id, t); active = t.id; keep();
   for (let i = 0; i < 20 && t.origin === undefined; i++) { const raw = await js(t, STATE).catch((e) => { if (/Pilot/.test(e.message)) throw e; }); if (raw) { const s = JSON.parse(raw); if (s.u === "about:blank" || i > 8) Object.assign(t, { origin: s.o, w: s.w, h: s.h }); } if (t.origin === undefined) await sleep(50); }
   if (wanted === "minimized") await ask("minimize", { win, on: true });
   E.created.emit(show(t)); if (url && url !== "about:blank") await go(t, url); return t;
@@ -93,7 +96,7 @@ async function open(url, opener) {
 async function go(t, url) { t.url = url; t.asked = true; t.landed = false; start(t); await ask("go", { win: t.win, url }); if (url === "about:blank" && t.origin !== undefined) await sleep(60); setTimeout(() => { t.asked = false; }, 30000).unref(); }
 
 // After a click or a key: has the page begun to leave? (Links and forms take a moment; settle() in background.js waits for the rest.)
-async function acted(id) { for (const ms of [30, 60, 150, 250]) { await sleep(ms); const t = tabs.get(id); if (!t) return; await look(t).catch(() => {}); if (t.status === "loading") return; if (ms === 60 && !(await js(t, "window.__pilotGo&&Date.now()-window.__pilotGo<1500?1:0").catch(() => 1))) return; } }
+async function acted(id) { for (const ms of [30, 60, 150, 250]) { await sleep(ms); const t = tabs.get(id); if (!t) return; await look(t).catch(() => {}); if (t.status === "loading") return; if (await js(t, "window.__pilotStay?(delete window.__pilotStay,1):0").catch(() => 0)) throw new Error('The page asked "Leave site? Changes you made may not be saved." so Claude stayed on it. If the unsaved input is yours or the user agreed to lose it, open the link\'s address with navigate and force: true.'); if (ms === 60 && !(await js(t, "window.__pilotGo&&Date.now()-window.__pilotGo<1500?1:0").catch(() => 1))) return; } }
 
 // ---- code in the page ----
 // Functions from background.js and firefox.js run in the page's top document or, for a frame of the same site, inside it.
@@ -246,4 +249,5 @@ await takeBack();
 const ctx = vm.createContext({ browser, console, navigator: { userAgent: "Macintosh; Mac OS X Safari/ PilotSafari", language: "en" }, crypto, fetch, Blob, URL, URLSearchParams, TextEncoder, TextDecoder, atob, btoa, setTimeout, clearTimeout, setInterval, clearInterval, structuredClone, performance, queueMicrotask, MessageChannel, AbortController, Event, EventTarget, createImageBitmap: async (b) => new Bitmap(Buffer.from(await b.arrayBuffer())), OffscreenCanvas, PILOT_SAFARI: { evaluate, picture, acted } });
 ctx.self = ctx; ctx.globalThis = ctx;
 try { for (const f of ["extension-firefox/firefox.js", "extension/background.js"]) vm.runInContext(fs.readFileSync(path.join(APP, f), "utf8"), ctx, { filename: f }); } catch (e) { log("could not start", e.stack); quit(); }
-E.startup.emit(); log("started");
+if (tabs.size) E.installed.emit({ reason: "update" }); else E.startup.emit(); // Claude's windows are still there after a restart of this program
+log("started");

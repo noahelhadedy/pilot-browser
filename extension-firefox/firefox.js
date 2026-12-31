@@ -154,6 +154,10 @@ var chrome = (() => {
   function insert(text) {
     let el = document.activeElement; while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
     if (!el || !(el.isContentEditable || /^(INPUT|TEXTAREA)$/.test(el.tagName))) return;
+    // Safari needs minutes for a very long text typed the normal way.
+    if (/^(INPUT|TEXTAREA)$/.test(el.tagName) && text.length > 2000 && (() => { try { return top.__pilotF; } catch {} })()) {
+      try { el.setRangeText(text, el.selectionStart, el.selectionEnd, "end"); el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: text })); return; } catch {}
+    }
     if (document.execCommand("insertText", false, text)) return;
     if (!("value" in el)) return;
     const P = el.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement, a = el.selectionStart ?? el.value.length, b = el.selectionEnd ?? a;
@@ -203,8 +207,10 @@ var chrome = (() => {
       // Safari: nothing can hold the page while Claude thinks. The answer is the one Claude gave beforehand (handle_dialog), else Cancel.
       const say = (type, message, def) => { const k = Symbol.for(name + "a"), a = window[k] || { ok: type === "alert" }; if (type !== "alert") window[k] = null; send({ dialog: { type, message: String(message ?? ""), def, ok: a.ok } }); return a; };
       window.alert = (m) => void say("alert", m); window.confirm = (m) => say("confirm", m).ok === true; window.prompt = (m, d = "") => { const r = say("prompt", m, String(d)); return r.ok ? r.text ?? String(d) : null; };
-      addEventListener("beforeunload", (e) => { if (e.isTrusted) window.__pilotNav = Date.now(); });
-      const going = (e) => { if (!e.defaultPrevented) window.__pilotGo = Date.now(); }; addEventListener("submit", going); addEventListener("click", (e) => { if (e.composedPath().some((x) => x.tagName === "A" && x.href)) going(e); });
+      // "Leave this page?" would stop Safari until somebody answers it by hand. Pilot asks the page itself before it goes (D.unsaved), so Safari doesn't.
+      addEventListener("beforeunload", (e) => { if (!e.isTrusted) return; window.__pilotNav = Date.now(); e.stopImmediatePropagation(); }, true);
+      const stays = () => { const e = document.createEvent("BeforeUnloadEvent"); e.initEvent("beforeunload", false, true); return !window.dispatchEvent(e) || !!e.returnValue; };
+      const going = (e) => { if (!e.defaultPrevented) window.__pilotGo = Date.now(); }; addEventListener("submit", going); addEventListener("click", (e) => { const l = e.composedPath().find((x) => x.tagName === "A" && x.href); if (!l) return; if (!e.isTrusted && !e.defaultPrevented && l.target !== "_blank" && !l.hasAttribute("download") && l.href.split("#")[0] !== location.href.split("#")[0] && stays()) { e.preventDefault(); window.__pilotStay = 1; } going(e); });
       // A link to a new tab only works in Safari after a click made by hand: Pilot opens it instead.
       addEventListener("click", (e) => { const l = e.composedPath().find((x) => x.tagName === "A" && x.href); if (e.isTrusted || !l || e.defaultPrevented || !/^https?:/.test(l.href) || !(l.target === "_blank" || e.metaKey)) return; e.preventDefault(); send({ open: l.href }); });
       // Safari blocks windows a script opens without a real click: Pilot opens the page as a tab of Claude's instead.
