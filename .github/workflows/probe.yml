@@ -1,0 +1,16 @@
+name: probe
+on: { push: { branches: ["probe/**"] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    name: ${{ matrix.b }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy: { fail-fast: false, matrix: { b: [opera, vivaldi], os: [ubuntu-latest, windows-latest] } }
+    env: { PILOT_BROWSER: "${{ matrix.b }}", RUN: "safety tools safety faults" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - { shell: bash, run: 'bash tests/get-browser.sh "$PILOT_BROWSER"' }
+      - { shell: bash, run: bash tests/run-all.sh }
