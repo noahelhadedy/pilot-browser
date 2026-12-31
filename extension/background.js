@@ -451,6 +451,12 @@ async function drawn(tabId) {
     for (const end = Date.now() + ms; Date.now() < end; await wait(100)) {
       const t = await chrome.tabs.get(tabId).catch(() => null);
       if (!t || (t.width > 0 && (t.url || t.status === "complete"))) return true;
+      if (!t.active) {
+        // Right after a profile starts, Vivaldi puts its own start page in front of ours in the new window. A tab behind it never loads.
+        await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+        for (const x of await chrome.tabs.query({ windowId: t.windowId }))
+          if (x.id !== tabId && /^(chrome|vivaldi):\/\/(vivaldi-webui\/)?(startpage|newtab)/.test(x.url || x.pendingUrl || "")) await chrome.tabs.remove(x.id).catch(() => {});
+      }
     }
     return false;
   };
