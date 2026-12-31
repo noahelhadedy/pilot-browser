@@ -1463,7 +1463,7 @@ async function point(tabId, a) {
 // Leave without the question: the page doesn't get to ask.
 function dontAsk(tabId) {
   const func = () => window.addEventListener("beforeunload", (e) => e.stopImmediatePropagation(), true);
-  return chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func, world: "MAIN", injectImmediately: true }).catch(() => {});
+  return Promise.race([chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func, world: "MAIN", injectImmediately: true }).catch(() => {}), sleep(3000)]);
 }
 // Would the page (or a frame in it) ask "Leave site?"? Like the browser: only when something was clicked or typed there.
 async function unsaved(tabId) {
@@ -1475,7 +1475,7 @@ async function unsaved(tabId) {
   };
   const run = (target) => chrome.scripting.executeScript({ target, func: ask, world: "MAIN", injectImmediately: true });
   // One frame that goes away meanwhile fails the call for all of them: then ask the page alone.
-  const r = await run({ tabId, allFrames: true }).catch(() => run({ tabId })).catch(() => []);
+  const r = await Promise.race([run({ tabId, allFrames: true }).catch(() => run({ tabId })).catch(() => []), sleep(3000).then(() => [])]); // a frozen page never answers
   return r.some((x) => x.result);
 }
 function input(tabId, method, params, ms) {
