@@ -5,7 +5,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { WIN, MAC, HOME, HOST_NAME, EXT_ID, FIREFOX_ID, BROWSERS, installed, hostsDir, listIds, canConnect, splitId, which } from "./shared/platform.mjs";
+import { WIN, MAC, HOME, HOST_NAME, EXT_ID, FIREFOX_ID, BROWSERS, installed, hostsDir, hostsDirs, listIds, canConnect, splitId, which } from "./shared/platform.mjs";
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 const APP = path.join(HOME, "Pilot");
@@ -77,7 +77,7 @@ for (const id of browsers) {
     for (const reg of new Set([b.reg, ...(chromeToo(id) ? ["Google\\Chrome"] : [])])) execFileSync("reg.exe", ["add", `HKCU\\Software\\${reg}\\NativeMessagingHosts\\${HOST_NAME}`, "/ve", "/t", "REG_SZ", "/d", file, "/f"], { stdio: "ignore" });
   } else {
     if (!hostsDir(id)) continue;
-    for (const dir of [hostsDir(id), ...(chromeToo(id) ? [hostsDir("chrome")] : [])]) {
+    for (const dir of [...hostsDirs(id), ...(chromeToo(id) ? [hostsDir("chrome")] : [])]) {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, HOST_NAME + ".json"), manifest);
     }

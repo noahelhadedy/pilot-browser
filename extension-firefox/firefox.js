@@ -17,7 +17,12 @@ var chrome = (() => {
       if (same < 2) await new Promise((r) => setTimeout(r, 25));
     }
   };
+  // While a tab changes from one page to the next, Firefox has a moment without a page and refuses the script. It hasn't run then: try again.
+  const executeScript = async (o) => {
+    for (let i = 0; ; i++) try { return await B.scripting.executeScript(o); } catch (e) { if (i === 8 || !/Missing host permission/.test(e.message)) throw e; await new Promise((r) => setTimeout(r, 60)); }
+  };
   return wrap(B, {
+    scripting: wrap(B.scripting, { executeScript }),
     action: { onClicked: B.browserAction.onClicked, setBadgeText: async (o) => B.browserAction.setBadgeText(o), setBadgeBackgroundColor: async (o) => B.browserAction.setBadgeBackgroundColor(o), setTitle: async (o) => B.browserAction.setTitle(o) },
     identity: { getProfileUserInfo: async () => ({}) },
     notifications: wrap(B.notifications, { create: (id, o) => B.notifications.create(id, only(o, ["type", "iconUrl", "title", "message"])) }),
@@ -42,7 +47,7 @@ var chrome = (() => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   async function run(tabId, func, args = [], { frameId = 0, world = "ISOLATED" } = {}) {
-    const [r] = await browser.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func, args, world, injectImmediately: true });
+    const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func, args, world, injectImmediately: true });
     if (!r) throw new Error("could not run in this page");
     if (r.error) throw new Error(String(r.error.message || r.error));
     return r.result;

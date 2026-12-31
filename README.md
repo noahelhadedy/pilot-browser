@@ -82,7 +82,7 @@ Every push runs Pilot's tests in the real browsers, on real macOS, Windows and L
 | Firefox, [with limits](#firefox-and-safari) | ✓ | ✓ | ✓ |
 | Safari, [with more limits](#firefox-and-safari) | ✓ | | |
 
-Other browsers built on Chrome, like Arc, should work: run the installer with `--browser arc`. They are not tested, and neither are browsers installed with Flatpak.
+Arc, Dia (macOS only) and Comet should work too, but nobody has tested them. If the installer doesn't find yours, add `--browser arc`, `--browser dia` or `--browser comet`. Browsers installed with Flatpak are not tested either.
 
 **The window.** On macOS Claude's window stays minimized. On Windows and Linux it can come up for a moment when Claude clicks or takes a screenshot, and on Linux it may take the keyboard while it does.
 

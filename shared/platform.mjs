@@ -35,7 +35,7 @@ export const BROWSERS = {
   vivaldi: { name: "Vivaldi", mac: "Vivaldi", linux: "vivaldi", win: [LOCAL, "Vivaldi/User Data"], reg: "Vivaldi", exe: "Vivaldi/Application/vivaldi.exe", bin: ["vivaldi", "vivaldi-stable"] },
   opera: { name: "Opera", mac: "com.operasoftware.Opera", linux: "opera", win: [ROAMING, "Opera Software/Opera Stable"], reg: "Opera Software", exe: "Programs/Opera/opera.exe", bin: ["opera"] },
   arc: { name: "Arc", mac: "Arc/User Data", win: [LOCAL, "Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data"], reg: "Arc" },
-  dia: { name: "Dia", mac: "Dia/User Data" },
+  dia: { name: "Dia", mac: "Dia/User Data", also: "Dia" }, // also: users report this folder for its helpers, so the manifest goes in both
   comet: { name: "Comet", mac: "Comet", win: [LOCAL, "Perplexity/Comet/User Data"], reg: "Perplexity\\Comet", exe: "Perplexity/Comet/Application/comet.exe" },
   safari: { name: "Safari", safari: true }, // macOS only, no extension: see safari/safari.mjs
   firefox: { name: "Firefox", firefox: true, mac: "Firefox", linux: path.relative(CONFIG, FOX), win: [ROAMING, "Mozilla/Firefox"], reg: "Mozilla", exe: "Mozilla Firefox/firefox.exe", bin: ["firefox"] },
@@ -55,6 +55,8 @@ export function hostsDir(id) {
   const d = dataDir(id);
   return d && path.join(d, "NativeMessagingHosts");
 }
+// Every folder the manifest goes in.
+export const hostsDirs = (id) => [hostsDir(id), ...(MAC && BROWSERS[id].also ? [path.join(SUPPORT, BROWSERS[id].also, "NativeMessagingHosts")] : [])].filter(Boolean);
 export function exePath(id) {
   const b = BROWSERS[id];
   if (!b) return null;
