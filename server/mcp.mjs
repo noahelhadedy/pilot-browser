@@ -381,6 +381,8 @@ async function runTool(name, args) {
   // Long text gets more time.
   const chars = String((name === "computer" && args.action === "type" ? args.text : name === "form_input" ? args.value : "") ?? "").length;
   const long = { ask_user_to_sign_in: 200000, wait_for: (Math.min(180, Number(args.timeout) || 30) + 15) * 1000 + (Number(args.time) || 0) * 1000, downloads: args.wait ? (Math.min(600, Number(args.timeout) || 120) + 15) * 1000 : 30000, page_screenshot: 120000, save_pdf: 150000 };
+  // Very long typing is slow in a minimized window on Windows; the extension waits up to ~3 min for 200k characters.
+  if (name === "computer" && args.action === "type") long.computer = 70000 + chars * 900;
   const r = await call(CMD[name] || name, args, long[name] || 90000 + chars * 200);
   return redactResult(name, args, saveShot(name, args, markMine(name, await saveFiles(r, wantPath))));
 }

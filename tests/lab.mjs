@@ -79,8 +79,12 @@ export function newHome() {
 // Stands in for Claude Code: writes down what the installer asks it to do.
 export function fakeClaude(home) {
   fs.mkdirSync(path.join(home, "bin"), { recursive: true });
-  if (WIN) fs.writeFileSync(path.join(home, "bin", "claude.cmd"), `@echo off\r\necho %*>> "${home}\\claude.log"\r\n`);
-  else fs.writeFileSync(home + "/bin/claude", `#!/bin/bash\necho "$*" >> "${home}/claude.log"\n`, { mode: 0o755 });
+  if (WIN) {
+    // The .cmd stays pure ASCII and reaches the real home through %~dp0: cmd reads batch files in the console code
+    // page, so a home folder with an accent written inside the file would be garbled.
+    fs.writeFileSync(path.join(home, "bin", "claude-fake.mjs"), `import fs from "node:fs"; fs.appendFileSync(${JSON.stringify(path.join(home, "claude.log"))}, process.argv.slice(2).join(" ") + "\\n");\n`);
+    fs.writeFileSync(path.join(home, "bin", "claude.cmd"), `@echo off\r\n"${process.execPath}" "%~dp0claude-fake.mjs" %*\r\n`);
+  } else fs.writeFileSync(home + "/bin/claude", `#!/bin/bash\necho "$*" >> "${home}/claude.log"\n`, { mode: 0o755 });
 }
 export const envFor = (home, extra = {}) => {
   if (WIN) for (const d of ["Local", "Roaming"]) fs.mkdirSync(path.join(home, "AppData", d), { recursive: true }); // Chrome needs them to know its own folders
@@ -94,7 +98,12 @@ export const addressOf = (home, id) => (WIN ? fs.readFileSync(path.join(runDir(h
 export const ids = (home) => { try { return fs.readdirSync(runDir(home)).filter((f) => /\.(sock|pipe)$/.test(f)).map((f) => f.slice(0, -5)); } catch { return []; } };
 // The helper manifest the installer made, wherever this system keeps it.
 export function manifestOf(home, id = BROWSER) {
-  if (WIN) { const out = execFileSync("reg.exe", ["query", `HKCU\\Software\\${BROWSERS[id].reg}\\NativeMessagingHosts\\com.pilot.bridge`, "/ve"]).toString(); return out.match(/REG_SZ\s+(.+?)\r?\n/)[1]; }
+  if (WIN) {
+    // reg.exe writes in the console code page, which would garble a path with an accented user name: read it as Unicode instead.
+    const key = `Software\\${BROWSERS[id].reg}\\NativeMessagingHosts\\com.pilot.bridge`;
+    const out = execFileSync("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('${key}').GetValue('')`]).toString("utf8");
+    return out.replace(/\r?\n$/, "");
+  }
   if (BROWSERS[id].firefox) return path.join(home, MAC ? "Library/Application Support/Mozilla/NativeMessagingHosts" : ".mozilla/native-messaging-hosts", "com.pilot.bridge.json");
   return path.join(home, MAC ? "Library/Application Support" : ".config", BROWSERS[id][MAC ? "mac" : "linux"], "NativeMessagingHosts/com.pilot.bridge.json");
 }

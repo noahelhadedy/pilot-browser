@@ -13,7 +13,7 @@ const VERSION = chrome.runtime.getManifest().version;
 // Bump on every code change: a profile that was shut down can wake up running Chrome's cached copy of the old
 // code (the manifest is re-read, the service worker isn't). The MCP server compares this with the file on disk
 // and reloads the extension when they differ.
-const CODE_STAMP = "1.1.0.0";
+const CODE_STAMP = "1.1.0.1";
 const IDLE_DETACH_MS = 2 * 60 * 1000; // the yellow "debugging" bar goes away 2 min after Claude stops
 const FRAME_MAX_W = 1280; // screenshots are scaled to fit this frame; Claude's coordinates use the frame
 const FRAME_MAX_H = 900;
@@ -2188,7 +2188,9 @@ const commands = {
         await noSecretFocus(tabId);
         const parts = text.split("\n");
         for (let i = 0; i < parts.length; i++) {
-          if (parts[i]) await input(tabId, "Input.insertText", { text: parts[i] }, 20000 + parts[i].length / 2); // very long Arabic text can take half a minute on a slow Mac
+          // A window that is minimized or in the background gets less CPU, and Chrome's text editing slows down a lot on
+          // very long text there (200k characters can take close to two minutes on Windows): big inserts get plenty of time.
+          if (parts[i]) await input(tabId, "Input.insertText", { text: parts[i] }, 20000 + parts[i].length / 2 + (parts[i].length > 20000 ? parts[i].length * 0.35 : 0));
           if (i < parts.length - 1) await pressCombo(tabId, "Enter");
         }
         await settle(tabId);
@@ -2699,17 +2701,30 @@ const commands = {
       views[tabId] = view;
     }
     await chrome.storage.local.set({ views });
+    let fallback = null; // reset on a very small (or high-DPI) screen: the same emulated viewport attach() gives it
     if (dbg.has(tabId)) {
       if (had && (had.mobile || had.userAgent) && !(view && view.mobile)) {
         await applyView(tabId, null);
         if (had.userAgent) await applyAgent(tabId, view, ((await chrome.storage.local.get("emus")).emus || {})[tabId]);
       }
-      await applyView(tabId, view);
-      if (!view) await reapplyEmu(tabId);
+      if (!view) {
+        await applyView(tabId, null); // back to the real window first, then see how much room it really has
+        const real = await layout(tabId).catch(() => null);
+        const tw = await chrome.tabs.get(tabId).then((t) => chrome.windows.get(t.windowId)).catch(() => null);
+        if (real && (real.cw < MIN_NATURAL.width || real.ch < MIN_NATURAL.height) && (!tw || tw.type !== "popup")) {
+          fallback = { width: 1280, height: 860 };
+          await applyView(tabId, fallback);
+        }
+        await reapplyEmu(tabId);
+      } else await applyView(tabId, view);
       const m = await layout(tabId).catch(() => null);
       if (m && dbg.get(tabId)) dbg.get(tabId).frame = frameFor(m.cw, m.ch);
     }
-    return view ? { tabId, viewport: { width: view.width, height: view.height, ...(view.mobile ? { mobile: true, deviceScaleFactor: view.deviceScaleFactor } : {}), ...(view.device ? { device: view.device } : {}) }, note: view.mobile ? "touch input, mobile layout and a phone user agent are on; clicks arrive as taps. Reload the page if it picked desktop markup on load." : undefined } : { tabId, viewport: "real window size" };
+    return view
+      ? { tabId, viewport: { width: view.width, height: view.height, ...(view.mobile ? { mobile: true, deviceScaleFactor: view.deviceScaleFactor } : {}), ...(view.device ? { device: view.device } : {}) }, note: view.mobile ? "touch input, mobile layout and a phone user agent are on; clicks arrive as taps. Reload the page if it picked desktop markup on load." : undefined }
+      : fallback
+        ? { tabId, viewport: { width: fallback.width, height: fallback.height }, note: "the real window is smaller than 1000x600, so the page keeps the emulated 1280x860 viewport it had when Claude attached" }
+        : { tabId, viewport: "real window size" };
   },
 };
 

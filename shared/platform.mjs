@@ -140,8 +140,24 @@ const fold = (p) => (WIN ? p.toLowerCase() : p);
 export const inRoots = (real) => FILE_ROOTS.some((r) => fold(real) === fold(r) || fold(real).startsWith(fold(r) + path.sep));
 
 export function which(name) {
+  if (WIN) {
+    // Search PATH ourselves instead of asking where.exe: its output uses the console code page, which garbles a
+    // user name with an accent, and the installer then tries to run a path that does not exist. PATH order wins,
+    // like in the user's own shell, and PATHEXT picks the extension inside one folder (so a claude.cmd in an earlier
+    // folder still wins over a claude.exe later on PATH).
+    const exts = String(process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean).map((e) => (e.startsWith(".") ? e : "." + e));
+    for (const raw of String(process.env.PATH || "").split(path.delimiter)) {
+      const dir = raw.trim().replace(/^"(.*)"$/, "$1");
+      if (!dir) continue;
+      for (const e of exts) {
+        const p = path.join(dir, name + e);
+        try { if (fs.statSync(p).isFile()) return p; } catch {}
+      }
+    }
+    return null;
+  }
   try {
-    const out = execFileSync(WIN ? "where.exe" : "/usr/bin/which", [name], { stdio: ["ignore", "pipe", "ignore"] }).toString().split(/\r?\n/).filter(Boolean);
-    return (WIN && (out.find((p) => /\.exe$/i.test(p)) || out.find((p) => /\.(cmd|bat)$/i.test(p)))) || out[0] || null;
+    const out = execFileSync("/usr/bin/which", [name], { stdio: ["ignore", "pipe", "ignore"] }).toString().split(/\r?\n/).filter(Boolean);
+    return out[0] || null;
   } catch { return null; }
 }
