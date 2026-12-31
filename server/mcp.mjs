@@ -33,6 +33,7 @@ const canConnect = () => reachable(argEmail);
 let lastLaunch = 0;
 // The code stamp in background.js on disk vs. what the profile runs: reload a stale extension (only when idle).
 const BG_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", BROWSERS[ME.browser].firefox ? "extension-firefox" : "extension", "background.js");
+const SAFARI_APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "safari", "safari.mjs");
 let stampChecked = false; // true once this profile runs the code on disk
 let stampTriedAt = 0;
 async function checkStamp() {
@@ -71,6 +72,11 @@ async function ensureConnected() {
   for (let i = 0; i < (restarting ? 24 : 6); i++) {
     await sleep(500);
     if (await canConnect()) return;
+  }
+  if (BROWSERS[ME.browser].safari) {
+    spawn(process.execPath, [SAFARI_APP], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
+    for (let i = 0; i < 60; i++) { await sleep(500); if (await canConnect()) return; }
+    throw new Error("Pilot could not reach Safari. Ask the user to run Pilot's installer again with --browser safari and to follow the steps it shows.");
   }
   // Opening Firefox would not help: it forgets an add-on loaded by hand when it closes.
   if (BROWSERS[ME.browser].firefox) throw new Error('Firefox is closed, or Pilot is not loaded in it. Ask the user to open Firefox and load Pilot again: about:debugging#/runtime/this-firefox, "Load Temporary Add-on", then the manifest.json in Pilot/extension-firefox in their home folder.');
@@ -216,7 +222,7 @@ async function prepare(name, a) {
   if ((name === "file_upload" || name === "drop") && Array.isArray(a.paths)) a = { ...a, paths: a.paths.map(checkLocalFile) };
   if (name === "upload_image" && a.path && !a.imageId) a = { ...a, file: readSmall(checkLocalFile(a.path)), path: undefined };
   // Into an iframe, and everywhere in Firefox, the extension needs the bytes themselves: they go over in parts.
-  if (((name === "file_upload" && /^ref_\d+-\d+$/.test(a.ref || "")) || (BROWSERS[ME.browser].firefox && (name === "file_upload" || name === "drop"))) && Array.isArray(a.paths)) {
+  if (((name === "file_upload" && /^ref_\d+-\d+$/.test(a.ref || "")) || ((BROWSERS[ME.browser].firefox || BROWSERS[ME.browser].safari) && (name === "file_upload" || name === "drop"))) && Array.isArray(a.paths)) {
     const files = [];
     for (const p of a.paths) {
       const st = fs.statSync(p);
