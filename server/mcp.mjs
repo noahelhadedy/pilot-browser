@@ -81,24 +81,31 @@ async function ensureConnected() {
   // Opening Firefox would not help: it forgets an add-on loaded by hand when it closes.
   if (BROWSERS[ME.browser].firefox) throw new Error('Firefox is closed, or Pilot is not loaded in it. Ask the user to open Firefox and load Pilot again: about:debugging#/runtime/this-firefox, "Load Temporary Add-on", then the manifest.json in Pilot/extension-firefox in their home folder.');
   const dir = profileDir(argEmail);
-  const open = dir && openCommand(argEmail, dir, "https://pilot.invalid/wake");
+  // On a Mac a window that the browser opens by itself jumps to the front, even in the background. So it starts with no
+  // window there, and Pilot makes Claude's minimized one when a tab is needed. (Not Vivaldi: it comes to the front either way.)
+  const quiet = MAC && ME.browser !== "vivaldi";
+  const wake = () => openCommand(argEmail, dir, "https://pilot.invalid/wake");
+  const open = dir && (quiet ? openCommand(argEmail, dir) : wake());
   if (!open) throw new Error(ME.email.startsWith("profile-")
     ? `${BROWSER} is closed, or Pilot is off in this profile. Ask the user to open ${BROWSER} with that profile. (With several profiles, Pilot can only open the ones that are signed in to the browser.)`
     : `No ${BROWSER} profile is signed in as ${ME.email}, so it can't be opened.`);
-  if (Date.now() - lastLaunch > 60000) {
+  const launch = (o) => spawn(o.cmd, o.args, { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
+  const mine = Date.now() - lastLaunch > 60000;
+  if (mine) {
     lastLaunch = Date.now();
-    // Pilot turns the window Chrome opens for this address into Claude's minimized window at once.
+    // Elsewhere Pilot turns the window the browser opens for this address into Claude's minimized window at once.
     // .invalid never resolves: nothing goes on the network.
-    spawn(open.cmd, open.args, { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
+    launch(open);
   }
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < (quiet ? 80 : 50); i++) {
     await sleep(500);
+    if (quiet && mine && i === 40) launch(wake()); // it did not come up without a window: open one after all
     if (await canConnect()) {
       await checkStamp();
       return;
     }
   }
-  throw new Error(`Opened ${BROWSER} profile "${dir}" (${ME.email}) in the background, but the bridge did not connect within 25 s. Check that the "Pilot" extension is loaded and enabled in that profile.`);
+  throw new Error(`Opened ${BROWSER} profile "${dir}" (${ME.email}) in the background, but the bridge did not connect within ${quiet ? 40 : 25} s. Check that the "Pilot" extension is loaded and enabled in that profile.`);
 }
 
 // One id per Claude session (this server process): it goes along with every call (GIF recordings are kept per session).

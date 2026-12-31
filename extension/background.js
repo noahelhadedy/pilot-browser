@@ -13,7 +13,7 @@ const VERSION = chrome.runtime.getManifest().version;
 // Bump on every code change: a profile that was shut down can wake up running Chrome's cached copy of the old
 // code (the manifest is re-read, the service worker isn't). The MCP server compares this with the file on disk
 // and reloads the extension when they differ.
-const CODE_STAMP = "1.1.0.0";
+const CODE_STAMP = "1.1.0.2";
 const IDLE_DETACH_MS = 2 * 60 * 1000; // the yellow "debugging" bar goes away 2 min after Claude stops
 const FRAME_MAX_W = 1280; // screenshots are scaled to fit this frame; Claude's coordinates use the frame
 const FRAME_MAX_H = 900;
@@ -561,6 +561,9 @@ const isBlank = (t) => {
   const u = t.pendingUrl || t.url || "";
   return !u || u === "about:blank" || /^chrome:\/\/newtab/.test(u);
 };
+let hadWindow = false; // since the profile started
+chrome.windows.getAll().then((w) => w.length && (hadWindow = true)).catch(() => {});
+chrome.windows.onCreated.addListener(() => (hadWindow = true));
 async function tidyUp({ force = false, self = 0 } = {}) {
   if (inflight > self || signins.size) return { skipped: "Claude is working" };
   const idle = force ? Infinity : Date.now() - lastActivity;
@@ -587,6 +590,14 @@ async function tidyUp({ force = false, self = 0 } = {}) {
         }
       }
     }
+  }
+  // On a Mac the profile was opened with no window. If no call needed one, it would stay open for good: a browser only
+  // shuts a profile down when its last window closes, so give it one for a moment (minimized, once). Not when the user closed the windows themselves.
+  if (IS_MAC && !win && !hadWindow && (await browserName()) !== "vivaldi") {
+    hadWindow = true;
+    const w = await chrome.windows.create({ url: "about:blank", focused: false, state: "minimized" });
+    await chrome.windows.remove(w.id).catch(() => {});
+    done.push("closed a profile with no window");
   }
   if (idle >= PAGES_IDLE && win)
     for (const t of await chrome.tabs.query({}))
