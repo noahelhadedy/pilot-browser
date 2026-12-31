@@ -1,0 +1,4 @@
+.DS_Store
+host/run-host.sh
+*.pem
+*.zip
