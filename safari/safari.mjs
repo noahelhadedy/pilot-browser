@@ -110,8 +110,10 @@ for(const el of els){const k=idOf(el);let d=null;try{d=el.contentDocument}catch{
 const LISTFRAMES = `(()=>{${FRAMES}return JSON.stringify(all.map(({id,parent,url})=>({frameId:id,parentFrameId:parent,url})))})()`;
 const CLOSED = "Safari doesn't let Pilot into a frame from another site";
 let calls = 0;
+// Asked for, but nothing of it has arrived: what is there now is still the page before it.
+async function arrived(t) { for (const end = Date.now() + 10000; t.asked && t.status === "loading" && !t.landed && Date.now() < end; ) { await sleep(60); await look(t).catch(() => {}); } }
 async function execute({ target, func, args = [] }) {
-  const t = need(target.tabId), key = "k" + ++calls; busyUntil = Date.now() + 5000;
+  const t = need(target.tabId), key = "k" + ++calls; await arrived(t); busyUntil = Date.now() + 5000;
   const code = `(()=>{${FRAMES}const only=${JSON.stringify(target.allFrames ? null : target.frameIds || [0])};const A=${JSON.stringify(args).replace(/\u2028|\u2029/g, " ")};
 const ext={runtime:{getFrameId:(el)=>el&&/^I?FRAME$/.test(el.tagName)?idOf(el):-1,sendMessage:async(m)=>{(window.__pilotQ=window.__pilotQ||[]).push(m)}},dom:{openOrClosedShadowRoot:(e)=>e.shadowRoot}};
 const out=[];const jobs=[];for(const f of all){if(only&&!only.includes(f.id))continue;const o={frameId:f.id};if(!f.w){if(only){o.error=${JSON.stringify(CLOSED)};out.push(o)}continue}out.push(o);

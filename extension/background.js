@@ -456,8 +456,8 @@ const serialWin = (fn) => {
 };
 // Vivaldi's own interface is a web page: a new tab only starts to load once that page is drawn, so never in a window that
 // was minimized right away. Wait until it did, and show the window for a moment (without the focus) when it doesn't.
-async function drawn(tabId) {
-  if ((await browserName()) !== "vivaldi") return;
+async function drawn(tabId, patience = 8000) {
+  if ((await browserName()) !== "vivaldi") return true;
   const ready = async (ms) => {
     for (const end = Date.now() + ms; Date.now() < end; await wait(100)) {
       const t = await chrome.tabs.get(tabId).catch(() => null);
@@ -471,12 +471,12 @@ async function drawn(tabId) {
     }
     return false;
   };
-  if (await ready(1500)) return;
+  if (await ready(1500)) return true;
   await chrome.tabs.get(tabId).then((t) => hasSize(t.windowId)).catch(() => {});
-  if (await ready(1000)) return;
+  if (await ready(1000)) return true;
   const t = await chrome.tabs.get(tabId).catch(() => null);
   if (t) await chrome.windows.update(t.windowId, { state: "normal", focused: false }).then(() => sleep(300)).then(() => hasSize(t.windowId)).catch(() => {});
-  await ready(8000);
+  return ready(patience);
 }
 const newAgentTab = () => serialWin(() => vivTurn(newAgentTabNow));
 async function newAgentTabNow() {
@@ -497,7 +497,16 @@ async function newAgentTabNow() {
     return id;
   }
   const viv = (await browserName()) === "vivaldi";
-  const w = await chrome.windows.create({ url: "about:blank", focused: false, ...(viv ? spot() : { state: "minimized" }) });
+  let w;
+  const dead = [];
+  for (let k = 0; ; k++) {
+    w = await chrome.windows.create({ url: "about:blank", focused: false, ...(viv ? spot() : { state: "minimized" }) });
+    if (!viv || k === 3 || (await drawn(w.tabs[0].id, 1500))) break;
+    // While a Vivaldi profile is still starting, a new window can come up with a dead tab in it. A new one works.
+    dead.push(w.id);
+    await sleep(700);
+  }
+  for (const id of dead) await chrome.windows.remove(id).catch(() => {}); // only now: a profile without a window shuts down
   await chrome.storage.local.set({ agentWin: w.id });
   await drawn(w.tabs[0].id);
   await fitWindow(w.id).catch(() => {});
