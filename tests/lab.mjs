@@ -158,7 +158,7 @@ export function cdp(out, inp) {
   return { send, worker };
 }
 export const alive = (a) => new Promise((r) => { const s = net.createConnection(a); s.on("connect", () => (s.destroy(), r(true))); s.on("error", () => r(false)); });
-export const sockId = (home, ms = 20000) => until(async () => { for (const id of ids(home)) { let a; try { a = addressOf(home, id); } catch { continue; } if (await alive(a)) return id; } }, ms); // (its file may be gone again by the time it is read)
+export const sockId = (home, ms = 20000) => until(async () => { for (const id of ids(home)) { let a; try { a = addressOf(home, id); } catch { continue; } if (a && (await alive(a))) return id; } }, ms); // (its file may be gone again by the time it is read)
 // Ends the small helper the browser started (to see it come back).
 export function killHelper(home) {
   if (WIN) execFileSync("powershell", ["-NoProfile", "-Command", `Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*host.mjs*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`]);

@@ -84,28 +84,26 @@ async function ensureConnected() {
   // On a Mac a window that the browser opens by itself jumps to the front, even in the background. So it starts with no
   // window there, and Pilot makes Claude's minimized one when a tab is needed. (Not Vivaldi: it comes to the front either way.)
   const quiet = MAC && ME.browser !== "vivaldi";
-  const wake = () => openCommand(argEmail, dir, "https://pilot.invalid/wake");
-  const open = dir && (quiet ? openCommand(argEmail, dir) : wake());
+  const open = dir && openCommand(argEmail, dir, ...(quiet ? [] : ["https://pilot.invalid/wake"]));
   if (!open) throw new Error(ME.email.startsWith("profile-")
     ? `${BROWSER} is closed, or Pilot is off in this profile. Ask the user to open ${BROWSER} with that profile. (With several profiles, Pilot can only open the ones that are signed in to the browser.)`
     : `No ${BROWSER} profile is signed in as ${ME.email}, so it can't be opened.`);
-  const launch = (o) => spawn(o.cmd, o.args, { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
-  const mine = Date.now() - lastLaunch > 60000;
-  if (mine) {
+  if (Date.now() - lastLaunch > 60000) {
     lastLaunch = Date.now();
     // Elsewhere Pilot turns the window the browser opens for this address into Claude's minimized window at once.
     // .invalid never resolves: nothing goes on the network.
-    launch(open);
+    spawn(open.cmd, open.args, { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
   }
-  for (let i = 0; i < (quiet ? 80 : 50); i++) {
+  // A busy Mac can take most of a minute. Wait for it: opening a window instead would put the browser in the user's face.
+  const secs = quiet ? 60 : 25;
+  for (let i = 0; i < secs * 2; i++) {
     await sleep(500);
-    if (quiet && mine && i === 40) launch(wake()); // it did not come up without a window: open one after all
     if (await canConnect()) {
       await checkStamp();
       return;
     }
   }
-  throw new Error(`Opened ${BROWSER} profile "${dir}" (${ME.email}) in the background, but the bridge did not connect within ${quiet ? 40 : 25} s. Check that the "Pilot" extension is loaded and enabled in that profile.`);
+  throw new Error(`Opened ${BROWSER} profile "${dir}" (${ME.email}) in the background, but the bridge did not connect within ${secs} s. Check that the "Pilot" extension is loaded and enabled in that profile.`);
 }
 
 // One id per Claude session (this server process): it goes along with every call (GIF recordings are kept per session).
