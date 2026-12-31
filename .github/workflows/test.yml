@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{ os: ubuntu-latest, browser: opera }, { os: ubuntu-latest, browser: chrome }]
+        include: [{ os: ubuntu-latest, browser: opera }, { os: windows-latest, browser: opera }]
     env:
       PILOT_BROWSER: ${{ matrix.browser }}
     steps:
