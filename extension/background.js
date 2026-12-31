@@ -500,7 +500,7 @@ async function newAgentTabNow() {
   let w;
   const dead = [];
   for (let k = 0; ; k++) {
-    w = await chrome.windows.create({ url: "about:blank", focused: false, ...(viv ? spot() : { state: "minimized" }) });
+    w = await chrome.windows.create({ url: "about:blank", focused: false, ...(viv && IS_MAC ? spot() : { state: "minimized" }) });
     if (!viv || k === 3 || (await drawn(w.tabs[0].id, 1500))) break;
     // While a Vivaldi profile is still starting, a new window can come up with a dead tab in it. A new one works.
     dead.push(w.id);
