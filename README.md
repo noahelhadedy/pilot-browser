@@ -1,12 +1,36 @@
-<img src="extension/icons/128.png" width="72" alt="Pilot icon">
+<p align="center">
+  <img src="docs/pilot-banner.svg" alt="Pilot — Claude Code, in your real browser" width="100%">
+</p>
 
-# Pilot
+<p align="center">
+  <a href="#install"><img alt="Platforms: Windows, macOS, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7?style=flat-square"></a>
+  <img alt="Node.js 18 or newer" src="https://img.shields.io/badge/Node.js-18%2B-3c873a?style=flat-square&logo=node.js&logoColor=white">
+  <img alt="Zero dependencies" src="https://img.shields.io/badge/dependencies-0-6e7781?style=flat-square">
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square"></a>
+</p>
 
 Let Claude Code use your real browser. It opens pages, reads, clicks, types and takes screenshots, in its own minimized window, so your own tabs stay where they are.
 
 It works in Google Chrome and other Chromium browsers on macOS, Windows and Linux, and in Firefox with some limits. Everything runs on your computer. Pilot has no account and no server of its own.
 
 https://github.com/user-attachments/assets/721f29b1-5d27-4914-bdc7-1418f4610b52
+
+## What's new in this build
+
+This build brings Pilot to Windows and adds fixes found while testing it on a real Windows machine.
+
+**Added**
+- 🪟 **Windows installer (`install.cmd`)**: copies Pilot to `%USERPROFILE%\Pilot`, registers the native helper for every supported browser in the current user's registry, and adds each connected profile to Claude Code.
+- 🔌 **Per-profile local bridge on Windows**: each browser profile gets its own named pipe (Unix sockets are still used on macOS and Linux), so several browsers or profiles can work at the same time without sharing tabs or logins.
+- 🌐 **More browsers and profiles**: Chrome, Edge, Brave, Vivaldi, Opera and Chromium, plus Firefox with some limits. Each profile is registered under its own MCP name, like `pilot-sam`, `pilot-sam-work-com` or `pilot-sam-edge`.
+
+**Fixed on Windows**
+- 🔎 The installer finds `claude` on `PATH` itself, so it works when the user name or install path has spaces, accents, Arabic letters or `&`.
+- ⌨️ Very long text (200,000 characters) no longer times out while typing into a minimized Chrome window; the extension and the MCP server now wait long enough for Chrome to finish.
+- 📐 `resize_window` with `reset: true` keeps the 1280×860 viewport on small or high-DPI screens instead of leaving a cramped page behind.
+- 🧪 The test lab runs on Windows too: non-ASCII home folders, ampersand paths and machines without symlink permission are handled.
+
+Tested on Windows 11 with Chrome 159: all 8 test suites pass, 175/175 checks.
 
 ## Why another one
 
@@ -132,9 +156,9 @@ Any program running as your user could talk to Pilot's local connection (a Unix 
 
 ## How it works
 
-```
-Claude Code  ->  server/mcp.mjs  ->  local socket / named pipe  ->  host/host.mjs  ->  extension  ->  your tab
-```
+<p align="center">
+  <img src="docs/pilot-flow.svg" alt="Diagram: Claude Code -> mcp.mjs -> local socket or named pipe -> host.mjs -> browser extension -> your tab" width="100%">
+</p>
 
 `server` is the MCP server Claude talks to. `host` is a small helper that the browser starts. `extension` does the work in the page. There are no dependencies to install.
 
