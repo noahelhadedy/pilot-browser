@@ -124,8 +124,8 @@ export function profileDir(id) {
   } catch {}
   return null;
 }
-// The command that opens a profile in the background.
-export function openCommand(id, dir, url) {
+// The command that opens a profile in the background. Without an address the browser starts with no window at all.
+export function openCommand(id, dir, url = "--no-startup-window") {
   const { browser } = splitId(id);
   const b = BROWSERS[browser];
   const args = b.firefox ? [url] : [`--profile-directory=${dir}`, url];

@@ -143,7 +143,7 @@ It works the same way for one-time codes. The first time, your system may ask yo
 
 - iPhone, Android and iPad sizes, with real touch
 - Dark mode, reduced motion, print view
-- Slow or offline network, language, and location on sites you have allowed to see it. Chrome and most browsers built on it no longer let an extension change the time zone: Pilot tells Claude when that is the case
+- Slow or offline network, language, and location on sites you have allowed to see it. Some versions of Chrome, and of browsers built on it, don't let an extension change the time zone or the language of dates and numbers: Pilot tells Claude when that is the case
 - Console errors and network requests, with headers and bodies
 
 **Saves time**
