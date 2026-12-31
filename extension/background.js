@@ -730,7 +730,10 @@ chrome.debugger.onEvent.addListener(({ tabId }, method, p) => {
   } else if (method === "Page.frameStoppedLoading") {
     if (!s.mainFrame || p.frameId === s.mainFrame) s.loadStopAt = Date.now();
   } else if (method === "Page.frameNavigated") {
-    if (p.frame && !p.frame.parentId) s.mainFrame = p.frame.id;
+    if (p.frame && !p.frame.parentId) {
+      s.mainFrame = p.frame.id;
+      s.used = false;
+    }
   } else if (method === "Page.javascriptDialogOpening") {
     s.dialog = { type: p.type, message: p.message, defaultPrompt: p.defaultPrompt };
     for (const f of s.dialogWaiters || []) f();
@@ -1448,8 +1451,20 @@ async function point(tabId, a) {
 }
 // Input (and page scripts) after an action that opens alert()/confirm() don't finish until the dialog is
 // closed: stop waiting as soon as one opens, resolving { dialog: true }.
+// Would the page (or a frame in it) ask "Leave site?"? Like the browser: only when something was clicked or typed there.
+async function unsaved(tabId) {
+  if (!(dbg.get(tabId) || {}).used) return false;
+  const ask = () => {
+    const e = document.createEvent("BeforeUnloadEvent");
+    e.initEvent("beforeunload", false, true);
+    return !window.dispatchEvent(e) || !!e.returnValue;
+  };
+  const r = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: ask, world: "MAIN", injectImmediately: true }).catch(() => []);
+  return r.some((x) => x.result);
+}
 function input(tabId, method, params, ms) {
   const s = dbg.get(tabId);
+  if (s && params.type !== "mouseMoved") s.used = true;
   if (s && s.dialog) return Promise.resolve({ dialog: true });
   return untilDialog(tabId, vivaldi ? inVivaldi(tabId, method, params, ms) : cdp(tabId, method, params, ms));
 }
@@ -2070,8 +2085,8 @@ const commands = {
       if (why) throw new Error(why);
     }
     if (isSlow(s.url) || (!hist && isSlow(url))) await pace(tabId, !hist && isSlow(url) ? url : s.url);
-    // Firefox only asks "Leave site?" after a real click, so ask the page itself.
-    if (!force && chrome.debugger.unsaved && (await chrome.debugger.unsaved(tabId)))
+    // Firefox only asks "Leave site?" after a real click, and Opera on Windows leaves without asking: ask the page itself.
+    if (!force && (chrome.debugger.unsaved ? await chrome.debugger.unsaved(tabId) : BROWSER === "opera" && !IS_MAC && (await unsaved(tabId))))
       throw new Error('The page asked "Leave site? Changes you made may not be saved." so Claude stayed on it. Call navigate again with force: true only if the unsaved input is yours or the user agreed to lose it.');
     const t0 = Date.now();
     if (url === "back") await chrome.tabs.goBack(tabId);
