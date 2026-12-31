@@ -408,6 +408,8 @@ async function fitWindow(winId) {
     const w2 = await chrome.windows.get(winId);
     if (w2.state !== "minimized") await keepMinimized(winId);
   }
+  // macOS stops drawing a window that another one covers completely. Two profiles' windows of the same size in the same place would do that.
+  if (vivaldi && IS_MAC) await chrome.windows.update(winId, { left: 20 + Math.round(Math.random() * 200), top: 40 + Math.round(Math.random() * 120) }).catch(() => {});
   const w3 = await chrome.windows.get(winId);
   return { before, after: { state: w3.state, width: w3.width, height: w3.height } };
 }
@@ -1513,14 +1515,16 @@ const inVivaldi = (tabId, fn) => vivTurn(async () => {
   }
   if (vivTab === tabId || !t.active) await sleep(Math.max(0, vivAt + 300 - Date.now()));
   // Does it draw? If not (just raised, or another window came over it), down and up again wakes it.
-  for (let i = 0; i < 3 && !(await draws(tabId)); i++) {
-    for (const state of ["minimized", "normal"]) {
-      await chrome.windows.update(t.windowId, state === "normal" ? { state, focused: false } : { state }).catch(() => {});
-      await sleep(400);
-    }
-  }
+  for (let i = 0; i < 3 && !(await draws(tabId)); i++) await rouse(tabId);
   return fn();
 });
+async function rouse(tabId) {
+  const { windowId } = await chrome.tabs.get(tabId);
+  for (const state of ["minimized", "normal"]) {
+    await chrome.windows.update(windowId, state === "normal" ? { state, focused: false } : { state }).catch(() => {});
+    await sleep(400);
+  }
+}
 const draws = (tabId) => ((dbg.get(tabId) || {}).dialog ? true : Promise.race([cdp(tabId, "Runtime.evaluate", { expression: "new Promise((r) => requestAnimationFrame(() => r(1)))", awaitPromise: true }, 3000).then(() => true, () => false), sleep(1500).then(() => false)]));
 // Vivaldi stops drawing a minimized window, and clicks then take seconds: there Claude's window stays open while it works.
 async function vivUp(winId) {
@@ -1553,7 +1557,10 @@ const mouse = (tabId, type, x, y, extra = {}) => input(tabId, "Input.dispatchMou
 async function tuck(tabId) {
   if (IS_MAC || chrome.debugger.CANNOT) return;
   const t = await chrome.tabs.get(tabId).catch(() => null);
-  if (t) await keepMinimized(t.windowId);
+  if (!t) return;
+  await keepMinimized(t.windowId);
+  // It can come up a moment after the press was answered: look again without holding up the answer.
+  if (!vivaldi) for (const ms of [150, 500, 1200]) setTimeout(() => keepMinimized(t.windowId), ms);
 }
 
 // The pointer moves to the target in a few steps, so hover menus and drag targets on the way react.
@@ -1644,7 +1651,17 @@ let imageSeq = 0;
 async function shot(tabId, params, ms) {
   if (IS_MAC && !vivaldi) return cdp(tabId, "Page.captureScreenshot", params, ms);
   if (chrome.debugger.CANNOT) return cdp(tabId, "Page.captureScreenshot", params, ms);
-  if (vivaldi) return inVivaldi(tabId, () => cdp(tabId, "Page.captureScreenshot", params, ms));
+  if (vivaldi) {
+    // A picture asked for while another window came over this one never arrives, so ask again; inVivaldi wakes the window up first.
+    for (const end = Date.now() + ms; ; ) {
+      try {
+        return await inVivaldi(tabId, () => cdp(tabId, "Page.captureScreenshot", params, Math.min(ms, 5000)));
+      } catch (e) {
+        if (!/timed out/.test(e.message) || Date.now() > end) throw e;
+        await vivTurn(() => rouse(tabId));
+      }
+    }
+  }
   const t0 = Date.now(), asked = [];
   let raised = null;
   try {
@@ -2744,7 +2761,8 @@ const commands = {
         // A window too small to work in gets the same bigger page as when Claude first opened the tab.
         const w = await chrome.tabs.get(tabId).then((t) => chrome.windows.get(t.windowId)).catch(() => null);
         // A minimized window can answer with the old size for a while, and then turn out to have none at all (Opera on Windows).
-        const old = (x) => !x || (had && x.cw === was.cw && x.ch === was.ch);
+        // Old = the same shape: the phone's own pixels (1179 x 2556) count too.
+        const old = (x) => !x || !x.ch || (had && Math.abs(x.cw / x.ch - was.cw / was.ch) < 0.02);
         for (let i = 0; i < 10 && old(m); i++) {
           await sleep(100);
           m = await layout(tabId).catch(() => null);
