@@ -126,8 +126,14 @@ export async function chrome(home, st, { udd = "udd", headed = false, ext = true
   const v = await Promise.race([c.send("Browser.getVersion"), sleep(30000)]); if (!v) throw new Error("the browser did not start: " + err.slice(0, 800));
   if (ext) {
     // Developer mode on, like after the real install steps: without it Chrome switches the extension off on a reload
-    const { targetId } = await c.send("Target.createTarget", { url: "chrome://extensions" }); if (BROWSER === "vivaldi") await sleep(2500); /* it swaps the page once while loading */ const { sessionId } = await c.send("Target.attachToTarget", { targetId, flatten: true });
-    await until(async () => (await c.send("Runtime.evaluate", { expression: "typeof chrome.developerPrivate==='object' && chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true}).then(()=>true)", awaitPromise: true, returnByValue: true }, sessionId).catch(() => ({ result: {} }))).result?.value, BROWSER === "vivaldi" ? 25000 : 5000) || console.log("developer mode could not be switched on"); await c.send("Target.closeTarget", { targetId });
+    let on = false;
+    for (let k = 0; k < 6 && !on; k++) {
+      const { targetId } = await c.send("Target.createTarget", { url: "chrome://extensions" }); if (BROWSER === "vivaldi") await sleep(2000 + k * 1000); // it swaps the page while loading, and what was attached before that never answers
+      const { sessionId } = await c.send("Target.attachToTarget", { targetId, flatten: true });
+      const set = () => c.send("Runtime.evaluate", { expression: "typeof chrome.developerPrivate==='object' && chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true}).then(()=>true)", awaitPromise: true, returnByValue: true }, sessionId).then((r) => r.result?.value, () => false);
+      on = await Promise.race([until(set, 4000), sleep(5000)]); await c.send("Target.closeTarget", { targetId });
+    }
+    if (!on) console.log("developer mode could not be switched on");
     // What the "Load unpacked" button does. Kept by the browser when it restarts with the same folder.
     const r = await c.send("Extensions.loadUnpacked", { path: path.join(home, "Pilot", "extension") }); if (r.id !== EXT_ID) throw new Error("wrong extension id " + r.id);
   }
