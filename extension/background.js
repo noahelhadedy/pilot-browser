@@ -23,6 +23,7 @@ let port = null;
 let retryTimer = null;
 const CANNOT = chrome.debugger.CANNOT || { emulate: [] }; // Firefox: what it has no way to do (see firefox.js)
 const IS_MAC = /Mac/.test(navigator.userAgent);
+const IS_LINUX = /Linux/.test(navigator.userAgent);
 // Which browser this is, when it says so (the installer's own guess is used otherwise). One helper serves them all, and
 // the same email can be signed in to two browsers.
 const BROWSER = (() => {
@@ -1547,12 +1548,20 @@ const inVivaldi = (tabId, fn) => vivTurn(async () => {
   for (let i = 0; i < 3 && !(await draws(tabId)); i++) await rouse(tabId);
   return fn();
 });
-async function rouse(tabId) {
+async function rouse(tabId, force = false) {
   const { windowId } = await chrome.tabs.get(tabId);
   for (const state of ["minimized", "normal"]) {
     await chrome.windows.update(windowId, state === "normal" ? { state, focused: false } : { state }).catch(() => {});
     await sleep(400);
   }
+  await paints(windowId, force);
+}
+// On Linux a window that comes back under one that fills the screen can stay blank in Vivaldi, even in front, until it is asked for
+// with the focus. Desktops that hand it the focus anyway lose nothing by that; elsewhere only when a picture failed (force).
+async function paints(winId, force) {
+  if (!IS_LINUX) return;
+  const w = await chrome.windows.get(winId).catch(() => null);
+  if (w && (w.focused || force)) await chrome.windows.update(winId, { focused: true }).then(() => sleep(150)).catch(() => {});
 }
 const draws = (tabId) => ((dbg.get(tabId) || {}).dialog ? true : Promise.race([cdp(tabId, "Runtime.evaluate", { expression: "new Promise((r) => requestAnimationFrame(() => r(1)))", awaitPromise: true }, 3000).then(() => true, () => false), sleep(1500).then(() => false)]));
 // Vivaldi stops drawing a minimized window, and clicks then take seconds: there Claude's window stays open while it works.
@@ -1561,6 +1570,7 @@ async function vivUp(winId) {
   if (w && w.state === "minimized") {
     await chrome.windows.update(winId, { state: "normal", focused: false }).catch(() => {});
     await sleep(300);
+    await paints(winId);
   }
   await hasSize(winId);
   keepMinimized(winId);
@@ -1688,7 +1698,7 @@ async function shot(tabId, params, ms) {
         return await inVivaldi(tabId, () => cdp(tabId, "Page.captureScreenshot", params, Math.min(ms, 5000)));
       } catch (e) {
         if (!/timed out/.test(e.message) || Date.now() > end) throw e;
-        await vivTurn(() => rouse(tabId));
+        await vivTurn(() => rouse(tabId, true));
       }
     }
   }
