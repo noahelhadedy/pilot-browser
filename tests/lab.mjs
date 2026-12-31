@@ -95,7 +95,7 @@ export const ids = (home) => { try { return fs.readdirSync(runDir(home)).filter(
 // The helper manifest the installer made, wherever this system keeps it.
 export function manifestOf(home, id = BROWSER) {
   if (WIN) { const out = execFileSync("reg.exe", ["query", `HKCU\\Software\\${BROWSERS[id].reg}\\NativeMessagingHosts\\com.pilot.bridge`, "/ve"]).toString(); return out.match(/REG_SZ\s+(.+?)\r?\n/)[1]; }
-  if (BROWSERS[id].firefox) return path.join(home, MAC ? "Library/Application Support/Mozilla/NativeMessagingHosts" : (fs.existsSync(home + "/.mozilla") ? ".mozilla" : ".config/mozilla") + "/native-messaging-hosts", "com.pilot.bridge.json");
+  if (BROWSERS[id].firefox) return path.join(home, MAC ? "Library/Application Support/Mozilla/NativeMessagingHosts" : ".mozilla/native-messaging-hosts", "com.pilot.bridge.json");
   return path.join(home, MAC ? "Library/Application Support" : ".config", BROWSERS[id][MAC ? "mac" : "linux"], "NativeMessagingHosts/com.pilot.bridge.json");
 }
 export function install(home, args = []) {
