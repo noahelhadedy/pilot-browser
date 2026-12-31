@@ -27,7 +27,7 @@ const IS_MAC = /Mac/.test(navigator.userAgent);
 // the same email can be signed in to two browsers.
 const BROWSER = (() => {
   const names = ((navigator.userAgentData && navigator.userAgentData.brands) || []).map((b) => b.brand).join(" ") + " " + navigator.userAgent;
-  return /Firefox\//.test(names) ? "firefox" : /Edge?\b|Edg\//.test(names) ? "edge" : /Brave/.test(names) ? "brave" : /Vivaldi/.test(names) ? "vivaldi" : /Opera|OPR\//.test(names) ? "opera" : null;
+  return /PilotSafari/.test(names) ? "safari" : /Firefox\//.test(names) ? "firefox" : /Edge?\b|Edg\//.test(names) ? "edge" : /Brave/.test(names) ? "brave" : /Vivaldi/.test(names) ? "vivaldi" : /Opera|OPR\//.test(names) ? "opera" : null;
 })();
 
 // Vivaldi calls itself Chrome everywhere, but adds a field of its own to every window and tab.
@@ -1910,6 +1910,7 @@ function encodeGif(frames, W, H, delays, pal) {
 }
 
 async function exportGif(opt = {}, filename, rec) {
+  if (BROWSER === "safari") throw new Error("GIF recordings are not available in Safari yet");
   if (!rec.frames.length) throw new Error("no frames recorded. Use start_recording, then act (every computer/navigate action adds a frame).");
   const { W, H } = rec.frames[0];
   const c = new OffscreenCanvas(W, H);
@@ -2091,6 +2092,7 @@ const commands = {
     return { closed: tabId };
   },
   async tabs_adopt({ tabId }) {
+    if (BROWSER === "safari") throw new Error("in Safari Claude only works in windows it opened itself: open the page's address with navigate");
     const t0 = await chrome.tabs.get(tabId);
     const why = blockedReason(t0.url);
     if (why) throw new Error(why);
@@ -2527,6 +2529,11 @@ const commands = {
   async handle_dialog({ tabId, accept = true, promptText }) {
     await agentTab(tabId);
     const s = await attach(tabId);
+    if (BROWSER === "safari") {
+      // Safari can't keep a page waiting: the answer is stored for the next confirm() or prompt().
+      await cdp(tabId, "Page.handleJavaScriptDialog", { accept: !!accept, promptText });
+      return { text: `the next confirm or prompt on this page gets ${accept ? "OK" : "Cancel"}. Safari can't hold a dialog open, so an earlier one was answered with Cancel already: do the step that opened it again.` };
+    }
     if (!s.dialog) return { text: "no dialog is open" };
     const d = s.dialog;
     await cdp(tabId, "Page.handleJavaScriptDialog", { accept: !!accept, promptText });
@@ -2580,7 +2587,7 @@ const commands = {
   async emulate({ tabId, reset = false, ...want }) {
     await ready(tabId);
     const no = Object.keys(want).filter((k) => want[k] != null && CANNOT.emulate.includes(k));
-    if (no.length) throw new Error(`Firefox can't change ${no.join(", ")} from an extension. Use Pilot in a Chromium browser (Chrome, Edge, Brave...) for that.`);
+    if (no.length) throw new Error(`${CANNOT.name} can't change ${no.join(", ")} from an extension. Use Pilot in a Chromium browser (Chrome, Edge, Brave...) for that.`);
     const { emus = {} } = await chrome.storage.local.get("emus");
     const prev = emus[tabId] || {};
     const e = reset ? {} : { ...prev };
@@ -2686,6 +2693,7 @@ const commands = {
   },
   // Recent downloads of this profile; wait: true waits for the newest one (started after `since`) to finish.
   async downloads({ wait: doWait = false, since, timeout = 120, limit = 10 }) {
+    if (BROWSER === "safari") throw new Error("Safari doesn't tell Pilot about downloads: files land in the user's Downloads folder");
     if (!chrome.downloads) throw new Error("downloads need the extension reloaded with the downloads permission");
     const fmt = (d) => ({ id: d.id, file: d.filename, state: d.state, sizeKB: Math.round((d.fileSize || d.bytesReceived || 0) / 1024), from: (d.finalUrl || d.url || "").slice(0, 200), started: d.startTime, ...(d.error ? { error: d.error } : {}) });
     const after = since ? new Date(since).getTime() : Date.now() - 2000;
@@ -2706,7 +2714,7 @@ const commands = {
   },
   async resize_window({ tabId, width, height, reset = false, device, mobile, deviceScaleFactor }) {
     await agentTab(tabId);
-    if (CANNOT.phone && (device || mobile)) throw new Error("Firefox can't show phone sizes from an extension. Use Pilot in a Chromium browser (Chrome, Edge, Brave...) for that, or give a plain width and height.");
+    if (CANNOT.phone && (device || mobile)) throw new Error(CANNOT.name + " can't show phone sizes from an extension. Use Pilot in a Chromium browser (Chrome, Edge, Brave...) for that, or give a plain width and height.");
     const { views = {} } = await chrome.storage.local.get("views");
     const had = views[tabId];
     let view = null;

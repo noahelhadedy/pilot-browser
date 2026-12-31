@@ -37,6 +37,7 @@ export const BROWSERS = {
   arc: { name: "Arc", mac: "Arc/User Data", win: [LOCAL, "Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data"], reg: "Arc" },
   dia: { name: "Dia", mac: "Dia/User Data" },
   comet: { name: "Comet", mac: "Comet", win: [LOCAL, "Perplexity/Comet/User Data"], reg: "Perplexity\\Comet", exe: "Perplexity/Comet/Application/comet.exe" },
+  safari: { name: "Safari", safari: true }, // macOS only, no extension: see safari/safari.mjs
   firefox: { name: "Firefox", firefox: true, mac: "Firefox", linux: path.relative(CONFIG, FOX), win: [ROAMING, "Mozilla/Firefox"], reg: "Mozilla", exe: "Mozilla Firefox/firefox.exe", bin: ["firefox"] },
 };
 
@@ -49,6 +50,7 @@ export function dataDir(id) {
 }
 // The folder the browser reads helper manifests from (macOS and Linux; Windows uses the registry).
 export function hostsDir(id) {
+  if (BROWSERS[id].safari) return null;
   if (BROWSERS[id].firefox) return MAC ? path.join(SUPPORT, "Mozilla", "NativeMessagingHosts") : path.join(MOZ, "native-messaging-hosts");
   const d = dataDir(id);
   return d && path.join(d, "NativeMessagingHosts");
@@ -77,7 +79,7 @@ export function exePath(id) {
   }
   return null;
 }
-export const installed = () => Object.keys(BROWSERS).filter((id) => exePath(id) || (dataDir(id) && fs.existsSync(path.join(dataDir(id), BROWSERS[id].firefox ? "profiles.ini" : "Local State"))));
+export const installed = () => Object.keys(BROWSERS).filter((id) => !BROWSERS[id].safari).filter((id) => exePath(id) || (dataDir(id) && fs.existsSync(path.join(dataDir(id), BROWSERS[id].firefox ? "profiles.ini" : "Local State"))));
 
 // ---- one connection per browser profile ----
 // id: the profile's email (or profile-xxxx), plus "+edge", "+firefox"... for every browser that isn't Google Chrome.

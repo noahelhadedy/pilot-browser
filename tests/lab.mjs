@@ -4,12 +4,16 @@
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import http from "node:http"; import https from "node:https";
 import net from "node:net"; import { spawn, execFileSync, execSync } from "node:child_process"; import readline from "node:readline"; import { fileURLToPath } from "node:url";
 import { WIN, MAC, BROWSERS, exePath, EXT_ID } from "../shared/platform.mjs";
-import { firefox } from "./firefox.mjs";
+import { firefox } from "./firefox.mjs"; import { safari, safariCopy, safariNet } from "./safari.mjs";
 export { WIN, MAC };
-export const SRC = process.env.PILOT_SRC || path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SRC0 = process.env.PILOT_SRC || path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+export { SRC0 as SRC };
 export const BROWSER = process.env.PILOT_BROWSER || "chrome";
 export const FF = !!BROWSERS[BROWSER].firefox;
-export const EXE = process.env.PILOT_EXE || (() => { const p = exePath(BROWSER); if (!p) throw new Error(BROWSER + " is not installed here"); return MAC ? path.join(p, "Contents/MacOS", path.basename(p, ".app")) : p; })();
+export const SAF = !!BROWSERS[BROWSER].safari;
+export const LITE = FF || SAF; // no phones, dark mode and the like; clicks made by script
+export const NAME = BROWSERS[BROWSER].name;
+export const EXE = SAF ? "Safari" : process.env.PILOT_EXE || (() => { const p = exePath(BROWSER); if (!p) throw new Error(BROWSER + " is not installed here"); return MAC ? path.join(p, "Contents/MacOS", path.basename(p, ".app")) : p; })();
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const until = async (f, ms = 15000, gap = 100) => { const e = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > e) return null; await sleep(gap); } };
 
@@ -44,9 +48,12 @@ const PAGES = {
   "/pdfish": `<title>Print me</title><h1>Printable</h1><p>selectable text`,
   "/bankframe": `<title>Shop</title><p>Checkout<iframe src="https://www.paypal.com/frame" width=400 height=200></iframe>`,
 };
+// Real Safari has no switch to accept any certificate: this one names the made-up sites, and the test machine trusts it.
+const SITES = ["shop.example", "other.example", "busy.example", "example.com", "www.paypal.com", "paypal.com", "www.linkedin.com", "google.com", "mybank.com", "coinbase.com", "binance.com"];
 export async function sites() {
   const dir = fs.mkdtempSync(path.join(process.env.LAB_TMP || os.tmpdir(), "cert-"));
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", dir + "/k", "-out", dir + "/c", "-days", "2", "-subj", "/CN=lab"], { stdio: "ignore" });
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", dir + "/k", "-out", dir + "/c", "-days", "2", "-subj", "/CN=lab", ...(SAF ? ["-addext", "subjectAltName=" + SITES.map((s) => "DNS:" + s).join(), "-addext", "extendedKeyUsage=serverAuth"] : [])], { stdio: "ignore" });
+  if (SAF) fs.copyFileSync(dir + "/c", path.join(os.tmpdir(), "pilot-lab-cert.pem"));
   const hits = [];
   const h = (req, res) => {
     const u = new URL(req.url, "http://x"); hits.push(`${req.headers.host}${req.url}`);
@@ -100,6 +107,7 @@ export function manifestOf(home, id = BROWSER) {
   return path.join(home, MAC ? "Library/Application Support" : ".config", BROWSERS[id][MAC ? "mac" : "linux"], "NativeMessagingHosts/com.pilot.bridge.json");
 }
 export function install(home, args = []) {
+  const SRC = SAF ? safariCopy(home, SRC0) : SRC0;
   const p = WIN ? spawn("cmd.exe", ["/d", "/c", path.join(SRC, "install.cmd"), "--browser", BROWSER, ...args], { env: envFor(home) }) : spawn("bash", [path.join(SRC, "install.sh"), "--browser", BROWSER, ...args], { env: envFor(home) }); let out = "";
   p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (out += d));
   const done = new Promise((r) => p.on("close", (code) => r({ code, out }))); return { p, done, get out() { return out; }, kill() { if (WIN) { try { execFileSync("taskkill", ["/pid", String(p.pid), "/t", "/f"], { stdio: "ignore" }); } catch {} } else p.kill(); } };
@@ -112,6 +120,7 @@ export function linkManifest(home, dir) {
 }
 export async function chrome(home, st, { udd = "udd", headed = false, ext = true, args = [], prefs } = {}) {
   const dir = path.join(home, udd); fs.mkdirSync(dir, { recursive: true });
+  if (SAF) return safari({ home, st });
   if (FF) return firefox({ exe: EXE, home, env: envFor(home), dir, st, headed: headed || !!process.env.HEADED, ext });
   // Brave asks where to save every file; the install steps turn that off. (prefs: what a user could have set.)
   const p0 = path.join(dir, "Default", "Preferences"); if (!prefs && BROWSER === "brave") prefs = { download: { prompt_for_download: false } };
@@ -174,7 +183,7 @@ export async function test(name, fn, ms = 60000) {
 export const ok = (c, m = "check failed") => { if (!c) throw new Error(m); };
 export const fails = async (p, re) => { try { const v = await p; throw Object.assign(new Error("expected a refusal, got " + JSON.stringify(v).slice(0, 200)), { mine: 1 }); } catch (e) { if (e.mine || !re.test(e.message)) throw e; return e.message.slice(0, 90); } };
 export async function lab(opts = {}) {
-  const st = await sites(), home = newHome(), inst = install(home); if (!(await until(() => /Waiting for/.test(inst.out), 20000))) throw new Error("installer: " + inst.out);
+  const st = await sites(); if (SAF) await safariNet(st, SITES); const home = newHome(), inst = install(home); if (!(await until(() => /Waiting for/.test(inst.out), 20000))) throw new Error("installer: " + inst.out);
   const c = await chrome(home, st, opts); const id = await sockId(home); const res = await Promise.race([inst.done, sleep(15000).then(() => ({ code: "timeout", out: inst.out }))]);
   if (!id) { let log = ""; try { log = fs.readFileSync(path.join(runDir(home), "host.log"), "utf8"); } catch {} throw new Error("extension did not connect. " + c.err.slice(-600) + "\nhelper log: " + log); }
   console.log(`${c.version} (${BROWSER}) on ${process.platform}, connected as ${id}, installer ended with ${res.code}`);

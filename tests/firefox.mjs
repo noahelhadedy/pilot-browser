@@ -5,7 +5,7 @@ const UUID = "5b1c9c0e-1d5f-4d0a-9d57-3a1f0c5e7b11", ID = "pilot@pilot-browser";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
 // Sends every made-up site to the fake ones.
-function proxy(st) {
+export function proxy(st) {
   const s = http.createServer((q, a) => { const u = new URL(q.url); const r = http.request({ host: "127.0.0.1", port: st.http, method: q.method, path: u.pathname + u.search, headers: q.headers }, (x) => { a.writeHead(x.statusCode, x.headers); x.pipe(a); }); r.on("error", () => a.destroy()); q.pipe(r); });
   s.on("connect", (q, c, head) => { const t = net.connect(st.https, "127.0.0.1", () => { c.write("HTTP/1.1 200 OK\r\n\r\n"); t.write(head); t.pipe(c); c.pipe(t); }); t.on("error", () => c.destroy()); c.on("error", () => t.destroy()); });
   s.on("clientError", (e, c) => c.destroy());
