@@ -200,7 +200,9 @@ var chrome = (() => {
     // A page waits for the answer to alert/confirm/prompt. Pilot holds a request of its own open until Claude answers;
     // it never leaves the computer.
     const ask = (type, message, def) => { try { const x = new XMLHttpRequest(); x.open("GET", `${location.origin}${dialogUrl}?${encodeURIComponent(JSON.stringify({ type, message: String(message ?? ""), def }))}`, false); x.send(); return JSON.parse(x.responseText); } catch { return { ok: false }; } };
-    for (const t of ["mousedown", "keydown", "input"]) addEventListener(t, () => { window[Symbol.for("pilot-used")] = true; }, true); // see D.unsaved
+    // See D.unsaved. A page that comes back from the history starts afresh: whatever was in it was asked about when it was left.
+    const USED = Symbol.for("pilot-used"); for (const t of ["mousedown", "keydown", "input"]) addEventListener(t, () => { window[USED] = true; try { top[USED] = true; } catch {} }, true);
+    addEventListener("pageshow", (e) => { if (e.persisted) window[USED] = false; });
     const open0 = window.open;
     // Firefox blocks popups after a click that wasn't made by hand: Pilot then opens the page in a tab of Claude's window.
     window.open = function (u, ...a) { const w = open0.call(this, u, ...a); if (!w && u) try { send({ open: new URL(u, document.baseURI).href }); } catch {} return w; };
@@ -243,6 +245,8 @@ var chrome = (() => {
   const nav = browser.webNavigation;
   nav.onBeforeNavigate.addListener((d) => { if (d.frameId === 0 && attached.has(d.tabId)) { emit(d.tabId, "Page.frameRequestedNavigation", { frameId: "main" }); emit(d.tabId, "Page.frameStartedLoading", { frameId: "main" }); } });
   nav.onCommitted.addListener((d) => { if (!attached.has(d.tabId)) return; hook(d.tabId, d.frameId); if (d.frameId === 0) attached.get(d.tabId).used = false; if (d.frameId === 0) emit(d.tabId, "Page.frameNavigated", { frame: { id: "main" } }); });
+  // Safari's or Firefox's own error page is there now, with nothing to lose. (If the page stayed after all, it remembers by itself.)
+  nav.onErrorOccurred.addListener((d) => { if (d.frameId === 0 && attached.has(d.tabId)) attached.get(d.tabId).used = false; });
   for (const e of [nav.onCompleted, nav.onErrorOccurred]) e.addListener((d) => { if (d.frameId === 0 && attached.has(d.tabId)) emit(d.tabId, "Page.frameStoppedLoading", { frameId: "main" }); });
 
   // Safari: the page's own fetch and XHR calls (see hookPage). Other browsers see every request from outside.
