@@ -19,6 +19,7 @@ const ops = {
   },
   go: ({ win: w, url }) => { win(w).currentTab.url = url; },
   info: ({ win: w }) => { const x = win(w); return { url: x.currentTab.url(), title: x.currentTab.name(), bounds: x.bounds(), minimized: x.miniaturized(), tabs: x.tabs.length }; },
+  state: ({ win: w }) => { const x = win(w); return { bounds: x.bounds(), minimized: x.miniaturized() }; },
   minimize: ({ win: w, on }) => { if (win(w).miniaturized() !== on) win(w).miniaturized = on; },
   bounds: ({ win: w, bounds }) => { win(w).bounds = bounds; },
   front: ({ win: w }) => { win(w).miniaturized = false; win(w).index = 1; app.activate(); },

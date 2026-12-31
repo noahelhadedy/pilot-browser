@@ -176,7 +176,7 @@ export async function test(name, fn, ms = 60000) {
 export const ok = (c, m = "check failed") => { if (!c) throw new Error(m); };
 export const fails = async (p, re) => { try { const v = await p; throw Object.assign(new Error("expected a refusal, got " + JSON.stringify(v).slice(0, 200)), { mine: 1 }); } catch (e) { if (e.mine || !re.test(e.message)) throw e; return e.message.slice(0, 90); } };
 export async function lab(opts = {}) {
-  const st = await sites(); if (SAF) await safariNet(st); const home = newHome(), inst = install(home); if (!(await until(() => /Waiting for/.test(inst.out), 20000))) throw new Error("installer: " + inst.out);
+  const st = await sites(); if (SAF) await safariNet(st, SITES); const home = newHome(), inst = install(home); if (!(await until(() => /Waiting for/.test(inst.out), 20000))) throw new Error("installer: " + inst.out);
   const c = await chrome(home, st, opts); const id = await sockId(home); const res = await Promise.race([inst.done, sleep(15000).then(() => ({ code: "timeout", out: inst.out }))]);
   if (!id) { let log = ""; try { log = fs.readFileSync(path.join(runDir(home), "host.log"), "utf8"); } catch {} throw new Error("extension did not connect. " + c.err.slice(-600) + "\nhelper log: " + log); }
   console.log(`${c.version} (${BROWSER}) on ${process.platform}, connected as ${id}, installer ended with ${res.code}`);

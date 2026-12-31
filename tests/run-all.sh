@@ -8,6 +8,7 @@ if [ "$(uname)" = Linux ]; then
   eval "$(dbus-launch --sh-syntax)"; dunst >/dev/null 2>&1 & sleep 1
 fi
 all="paths tools claims safety faults mobile signin save setup"; [ "$PILOT_BROWSER" = firefox ] && all="paths tools safety faults signin setup" # phones and the like: Chromium only
+[ "$PILOT_BROWSER" = safari ] && all="tools safety faults signin" # the lab runs the installer each time
 limit() { if command -v timeout >/dev/null; then timeout -k 5 200 "$@"; else perl -e "alarm 200; exec @ARGV" "$@"; fi; }
 for s in ${RUN:-$all}; do
   echo "::group::$s"; limit node "tests/$s.mjs" 2>&1 | tee "/tmp/$s.out"; code=${PIPESTATUS[0]}; echo "::endgroup::"

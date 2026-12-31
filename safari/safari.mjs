@@ -17,22 +17,32 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pilot-safari-")); let fileNo 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- the bridge to Safari ----
-let bridge = null, seq = 0; const waiting = new Map();
+// Several of them: a page that hangs keeps its own bridge busy, and the other tabs go on through another one.
+const bridges = new Set(), waiting = new Map(); let seq = 0;
 const EXPLAIN = [
   [/Allow JavaScript from Apple Events/i, "Safari doesn't let Pilot in yet. Ask the user to open Safari's Settings, Advanced, turn on \"Show features for web developers\", then in the Developer tab turn on \"Allow JavaScript from Apple Events\"."],
   [/not authori[sz]ed|-1743|1743/i, "macOS doesn't let Pilot control Safari yet. Ask the user to open System Settings, Privacy & Security, Automation, and turn on Safari under the app Claude Code runs in."],
 ];
 const explain = (s) => { for (const [re, t] of EXPLAIN) if (re.test(s)) return t; return s; };
 function startBridge() {
-  const p = spawn("/usr/bin/osascript", ["-l", "JavaScript", path.join(HERE, "bridge.js")], { stdio: ["pipe", "pipe", "pipe"] }); bridge = p;
+  const p = spawn("/usr/bin/osascript", ["-l", "JavaScript", path.join(HERE, "bridge.js")], { stdio: ["pipe", "pipe", "pipe"] }); bridges.add(p);
   p.stderr.on("data", (d) => log("bridge", String(d).trim())); p.stdin.on("error", () => {});
   readline.createInterface({ input: p.stdout }).on("line", (l) => { let m; try { m = JSON.parse(l); } catch { return; } const w = waiting.get(m.id); if (!w) return; waiting.delete(m.id); clearTimeout(w.t); m.e !== undefined ? w.no(new Error(explain(m.e))) : w.yes(m.r); });
-  p.on("close", () => { if (bridge === p) bridge = null; for (const [id, w] of waiting) if (w.p === p) { waiting.delete(id); clearTimeout(w.t); w.no(new Error("Safari did not answer: a question from macOS or a message in Safari may be waiting. Ask the user to look at the screen.")); } });
+  p.on("close", () => { bridges.delete(p); for (const [id, w] of waiting) if (w.p === p) { waiting.delete(id); clearTimeout(w.t); w.no(new Error("Safari did not answer: the page may be frozen, or a question from macOS or a message in Safari is waiting. Ask the user to look at the screen.")); } });
+  return p;
+}
+// Scripts for one page stay in order.
+function pickBridge(js) {
+  const load = new Map([...bridges].map((p) => [p, 0])); for (const w of waiting.values()) { if (js && w.js === js && bridges.has(w.p)) return w.p; load.set(w.p, (load.get(w.p) || 0) + 1); }
+  for (const [p, n] of load) if (!n) return p;
+  return bridges.size < 6 ? startBridge() : [...load].sort((a, b) => a[1] - b[1])[0][0];
 }
 function ask(op, args = {}, ms = 20000) {
-  if (!bridge) startBridge(); const p = bridge, id = ++seq;
-  return new Promise((yes, no) => { waiting.set(id, { yes, no, p, t: setTimeout(() => { p.kill("SIGKILL"); }, ms) }); p.stdin.write(JSON.stringify({ id, op, ...args }).replace(/[\u007f-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")) + "\n"); });
+  const js = op === "js" && args.win, p = pickBridge(js), id = ++seq;
+  return new Promise((yes, no) => { waiting.set(id, { yes, no, p, js, t: setTimeout(() => { p.kill("SIGKILL"); }, ms) }); p.stdin.write(JSON.stringify({ id, op, ...args }).replace(/[\u007f-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")) + "\n"); });
 }
+const stopBridges = () => { for (const p of bridges) p.kill(); };
+let opening = Promise.resolve(); const openWindow = (a, ms) => (opening = opening.catch(() => {}).then(() => ask("open", a, ms))); // one at a time: a new window is found by comparing lists
 
 // ---- tabs ----
 const WIN = 1; // Claude's window, as background.js sees it: all of Claude's tabs together
@@ -74,7 +84,7 @@ function fail(t, why) { t.status = "complete"; t.landed = false; E.failed.emit({
 let busyUntil = 0; (async () => { for (;;) { await sleep(120); if (Date.now() > busyUntil) continue; for (const t of [...tabs.values()]) await look(t).catch(() => {}); } })();
 
 async function open(url, opener) {
-  const n = tabs.size; const win = await ask("open", { url: "about:blank", bounds: { x: 80 + n * 24, y: 60 + n * 24, width: 1280, height: 900 } });
+  const n = tabs.size; const win = await openWindow({ url: "about:blank", bounds: { x: 80 + n * 24, y: 60 + n * 24, width: 1280, height: 900 } });
   const t = { id: ++tabNo, win, url: "about:blank", title: "", status: "complete", w: 1280, h: 820, opener }; tabs.set(t.id, t); active = t.id; keep();
   for (let i = 0; i < 20 && t.origin === undefined; i++) { const raw = await js(t, STATE).catch((e) => { if (/Pilot/.test(e.message)) throw e; }); if (raw) { const s = JSON.parse(raw); if (s.u === "about:blank" || i > 8) Object.assign(t, { origin: s.o, w: s.w, h: s.h }); } if (t.origin === undefined) await sleep(50); }
   if (wanted === "minimized") await ask("minimize", { win, on: true });
@@ -145,11 +155,11 @@ const run = (cmd, args) => new Promise((yes) => execFile(cmd, args, { timeout: 1
 async function screen(t) {
   const f = tmp("png"); const err = await run("/usr/sbin/screencapture", ["-x", "-o", "-l", String(t.win), f]);
   if (!fs.existsSync(f)) throw new Error(`macOS doesn't let Pilot take pictures yet. Ask the user to open System Settings, Privacy & Security, Screen & System Audio Recording, turn on the app Claude Code runs in, and open that app again. Reading and clicking work without it. ${err.trim()}`);
-  const b = fs.readFileSync(f), [W, H] = size(b), i = await ask("info", { win: t.win }), k = W / i.bounds.width; await look(t);
+  const b = fs.readFileSync(f), [W, H] = size(b), i = await ask("state", { win: t.win }), k = W / i.bounds.width; await look(t);
   return { file: f, k, x: Math.max(0, W - Math.round(t.w * k)), y: Math.max(0, H - Math.round(t.h * k)), w: Math.min(W, Math.round(t.w * k)), h: Math.min(H, Math.round(t.h * k)) };
 }
 async function picture(id, p) {
-  const t = need(id), type = p.format === "jpeg" ? "jpeg" : "png", out = tmp("pic"); const at = JSON.parse(await js(t, "JSON.stringify([scrollX,scrollY,innerWidth,innerHeight])"));
+  const t = need(id), type = p.format === "jpeg" ? "jpeg" : "png", out = tmp("pic"); const where = await js(t, "JSON.stringify([scrollX,scrollY,innerWidth,innerHeight])"); if (!where) throw new Error("Safari shows no page here, so there is nothing to take a picture of"); const at = JSON.parse(where);
   const c = p.clip || { x: at[0], y: at[1], width: at[2], height: at[3], scale: 1 }, junk = [];
   const inside = c.y >= at[1] - 1 && c.y + c.height <= at[1] + at[3] + 1 && c.x >= at[0] - 1 && c.x + c.width <= at[0] + at[2] + 1;
   if (inside) { const s = await screen(t), z = p.clip ? c.scale || 1 : 1; junk.push(s.file); await ask("draw", { from: s.file, to: out, x: s.x + (c.x - at[0]) * s.k, y: s.y + (c.y - at[1]) * s.k, w: c.width * s.k, h: c.height * s.k, W: Math.max(1, Math.round(c.width * s.k * z)), H: Math.max(1, Math.round(c.height * s.k * z)), type, quality: 0.88 }); }
@@ -181,18 +191,19 @@ async function takeBack() {
 const STORE = path.join(RUN_DIR, "safari.json"); let store = {}; try { store = JSON.parse(fs.readFileSync(STORE, "utf8")); } catch {} store.fallbackId = EMAIL;
 const save = () => fs.writeFileSync(STORE, JSON.stringify(store), { mode: 0o600 });
 const pick = (k) => (k == null ? { ...store } : Object.fromEntries((Array.isArray(k) ? k : typeof k === "object" ? Object.keys(k) : [k]).filter((x) => x in store).map((x) => [x, structuredClone(store[x])])));
-const winInfo = async () => { const t = tabs.get(active); const i = t && (await ask("info", { win: t.win })); return { id: WIN, type: "normal", focused: false, state: i && !i.minimized ? "normal" : "minimized", width: i ? i.bounds.width : 1280, height: i ? i.bounds.height : 900 }; };
+const winInfo = async () => { const t = tabs.get(active); const i = t && (await ask("state", { win: t.win })); return { id: WIN, type: "normal", focused: false, state: i && !i.minimized ? "normal" : "minimized", width: i ? i.bounds.width : 1280, height: i ? i.bounds.height : 900 }; };
+const notices = new Set();
 const isWin = (id) => { if (id !== WIN || !tabs.size) throw new Error(`No window with id: ${id}`); };
 const browser = {
   browserAction: { onClicked: E.click, setBadgeText() {}, setBadgeBackgroundColor() {}, setTitle() {} },
   // Not clickable here, so the page comes up (behind what the user is doing) together with the message.
-  notifications: { onClicked: E.notice, clear: async () => true, create: async (id, o) => { const q = (s) => JSON.stringify(String(s).slice(0, 300)); await run("/usr/bin/osascript", ["-e", `display notification ${q(o.message.replace("click here to open the page, then sign in", "the page is open in Safari, sign in there"))} with title ${q(o.title)}`]); const t = tabs.get(Number(String(id).split(":")[1])); if (t) { wanted = "normal"; await ask("minimize", { win: t.win, on: false }); } return id; } },
+  notifications: { onClicked: E.notice, clear: async (id) => notices.delete(id), getAll: async () => Object.fromEntries([...notices].map((x) => [x, true])), create: async (id, o) => { notices.add(id); const q = (s) => JSON.stringify(String(s).slice(0, 300)); await run("/usr/bin/osascript", ["-e", `display notification ${q(o.message.replace("click here to open the page, then sign in", "the page is open in Safari, sign in there"))} with title ${q(o.title)}`]); const t = tabs.get(Number(String(id).split(":")[1])); if (t) { wanted = "normal"; await ask("minimize", { win: t.win, on: false }); } return id; } },
   storage: { local: { get: async (k) => pick(k), set: async (o) => { Object.assign(store, structuredClone(o)); save(); }, remove: async (k) => { for (const x of [].concat(k)) delete store[x]; save(); } } },
   runtime: { onStartup: E.startup, onInstalled: E.installed, onMessage: E.message, getManifest: () => JSON.parse(fs.readFileSync(path.join(APP, "extension", "manifest.json"), "utf8")), getURL: (f) => "file://" + path.join(APP, "extension", f), getFrameId: () => -1, reload: () => quit(true), connectNative },
   windows: {
     getAll: async () => (tabs.size ? [await winInfo()] : []), get: async (id) => { isWin(id); return winInfo(); },
     create: async (o) => { wanted = o.state === "normal" ? "normal" : "minimized"; const t = await open(o.url); return { ...(await winInfo()), tabs: [show(t)] }; },
-    update: async (id, o) => { isWin(id); const t = need(active); if (o.width || o.height) { const i = await ask("info", { win: t.win }); await ask("bounds", { win: t.win, bounds: { ...i.bounds, width: o.width || i.bounds.width, height: o.height || i.bounds.height } }); }
+    update: async (id, o) => { isWin(id); const t = need(active); if (o.width || o.height) { const i = await ask("state", { win: t.win }); await ask("bounds", { win: t.win, bounds: { ...i.bounds, width: o.width || i.bounds.width, height: o.height || i.bounds.height } }); }
       if (o.state) { wanted = o.state; if (o.state === "minimized") for (const x of tabs.values()) await ask("minimize", { win: x.win, on: true }).catch(() => {}); else if (!o.focused) await ask("minimize", { win: t.win, on: false }); } if (o.focused) await ask("front", { win: t.win }); return winInfo(); },
     remove: async (id) => { isWin(id); await browser.tabs.remove([...tabs.keys()]); },
   },
@@ -219,7 +230,7 @@ function connectNative() {
   return { onMessage, onDisconnect, postMessage: (m) => { const b = Buffer.from(JSON.stringify(m)), h = Buffer.alloc(4); h.writeUInt32LE(b.length); p.stdin.write(Buffer.concat([h, b])); }, disconnect: () => p.kill() };
 }
 let lastCall = Date.now(); setInterval(() => { if (Date.now() - lastCall > 35 * 60000) quit(); }, 60000);
-async function quit(again) { if (!again) for (const t of tabs.values()) await ask("close", { win: t.win }, 3000).catch(() => {}); try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {} if (bridge) bridge.kill(); if (host) { const h = host; await new Promise((r) => { h.on("close", r); h.kill(); setTimeout(r, 2000); }); } if (again) spawn(process.execPath, [fileURLToPath(import.meta.url)], { detached: true, stdio: "ignore" }).unref(); process.exit(0); }
+async function quit(again) { if (!again) for (const t of tabs.values()) await ask("close", { win: t.win }, 3000).catch(() => {}); try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {} stopBridges(); if (host) { const h = host; await new Promise((r) => { h.on("close", r); h.kill(); setTimeout(r, 2000); }); } if (again) spawn(process.execPath, [fileURLToPath(import.meta.url)], { detached: true, stdio: "ignore" }).unref(); process.exit(0); }
 process.on("SIGTERM", () => quit()); process.on("SIGINT", () => quit());
 
 // Safari itself: opened in the background when it is closed.
@@ -227,9 +238,9 @@ await run("/usr/bin/open", ["-g", "-a", "Safari"]);
 // --check (the installer): may Pilot run a script and take a picture? One line of JSON, then the end.
 if (process.argv.includes("--check")) {
   const r = { script: null, picture: null }; let w = null;
-  try { w = await ask("open", { url: "about:blank" }, 110000); await sleep(300); await ask("minimize", { win: w, on: true }); r.script = (await ask("js", { win: w, code: "String(1+1)" })) === "2" || "no answer"; } catch (e) { r.script = e.message; }
+  try { w = await openWindow({ url: "about:blank" }, 110000); await sleep(300); await ask("minimize", { win: w, on: true }); r.script = (await ask("js", { win: w, code: "String(1+1)" })) === "2" || "no answer"; } catch (e) { r.script = e.message; }
   if (w) { const f = tmp("png"); await run("/usr/sbin/screencapture", ["-x", "-o", "-l", String(w), f]); r.picture = fs.existsSync(f); await ask("close", { win: w }).catch(() => {}); }
-  console.log(JSON.stringify(r)); fs.rmSync(TMP, { recursive: true, force: true }); if (bridge) bridge.kill(); process.exit(0);
+  console.log(JSON.stringify(r)); fs.rmSync(TMP, { recursive: true, force: true }); stopBridges(); process.exit(0);
 }
 await takeBack();
 const ctx = vm.createContext({ browser, console, navigator: { userAgent: "Macintosh; Mac OS X Safari/ PilotSafari", language: "en" }, crypto, fetch, Blob, URL, URLSearchParams, TextEncoder, TextDecoder, atob, btoa, setTimeout, clearTimeout, setInterval, clearInterval, structuredClone, performance, queueMicrotask, MessageChannel, AbortController, Event, EventTarget, createImageBitmap: async (b) => new Bitmap(Buffer.from(await b.arrayBuffer())), OffscreenCanvas, PILOT_SAFARI: { evaluate, picture, acted } });
