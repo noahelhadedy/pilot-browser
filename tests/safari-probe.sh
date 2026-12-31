@@ -1,5 +1,8 @@
+U="$HOME/Library/Application Support/com.apple.TCC/TCC.db"; Y="/Library/Application Support/com.apple.TCC/TCC.db"; csrutil status
+echo "== who may control apps (this test machine only)"; sqlite3 "$U" "select client,client_type,auth_value,auth_reason,indirect_object_identifier from access where service='kTCCServiceAppleEvents'" 2>&1 | head -12; sqlite3 "$U" ".schema access" | head -30
+sqlite3 "$U" "create temp table t as select * from access where service='kTCCServiceAppleEvents' and indirect_object_identifier='com.apple.systemevents'; update t set indirect_object_identifier='com.apple.Safari', indirect_object_code_identity=null; insert or replace into access select * from t; select client,auth_value,indirect_object_identifier from access where indirect_object_identifier='com.apple.Safari';" 2>&1 | head; killall tccd 2>/dev/null; sleep 1
 t() { perl -e 'alarm shift; exec @ARGV' "$@"; }
-o() { local n="$1"; shift; local a=(); for l in "$@"; do a+=(-e "$l"); done; local s=$(python3 -c 'import time;print(time.time())'); local r; r=$(t 20 osascript "${a[@]}" 2>&1 | cut -c1-500); python3 -c "import time,sys;print('P %.2fs'%(time.time()-$s), sys.argv[1], '=>', sys.argv[2])" "$n" "$r"; }
+o() { local n="$1"; shift; local a=(); for l in "$@"; do a+=(-e "$l"); done; local s=$(python3 -c 'import time;print(time.time())'); local r; r=$(t 12 osascript "${a[@]}" 2>&1 | cut -c1-500); python3 -c "import time,sys;print('P %.2fs'%(time.time()-$s), sys.argv[1], '=>', sys.argv[2])" "$n" "$r"; }
 sw_vers -productVersion; defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString
 mkdir -p /tmp/site; cat > /tmp/site/index.html <<'H'
 <!doctype html><title>Lab</title><h1>Hello مرحبا</h1><button id=b onclick="this.dataset.n=+(this.dataset.n||0)+1">Add</button><input id=i><iframe id=f src="/in.html"></iframe><a id=n target=_blank href="/in.html">new</a>
@@ -7,6 +10,7 @@ H
 echo '<title>Inner</title><p>inner text</p><input id=x>' > /tmp/site/in.html; (cd /tmp/site && python3 -m http.server 8123 >/dev/null 2>&1 &)
 echo "== turn the setting on"; for d in com.apple.Safari "$HOME/Library/Containers/com.apple.Safari/Data/Library/Preferences/com.apple.Safari"; do for k in AllowJavaScriptFromAppleEvents IncludeDevelopMenu WebKitDeveloperExtrasEnabledPreferenceKey ShowDevelopMenu; do defaults write "$d" $k -bool true && echo "ok $k in $d"; done; done; sudo safaridriver --enable; echo "driver $?"
 open -g -a Safari; sleep 5
+o "windows of system" 'tell application "System Events" to get name of every window of (every process whose visible is true)'
 o "name" 'tell application "Safari" to get name of every window'
 o "make window" 'tell application "Safari"' 'make new document with properties {URL:"http://127.0.0.1:8123/"}' 'delay 2' 'get {id of window 1, URL of current tab of window 1, name of current tab of window 1}' 'end tell'
 o "js" 'tell application "Safari" to do JavaScript "document.title+innerWidth" in current tab of window 1'

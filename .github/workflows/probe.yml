@@ -7,3 +7,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - { shell: bash, run: bash tests/safari-probe.sh }
+  v:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env: { PILOT_BROWSER: vivaldi }
+    steps:
+      - uses: actions/checkout@v4
+      - { shell: bash, run: bash tests/get-browser.sh vivaldi }
+      - { shell: bash, run: "cd /opt/vivaldi; find . -name 'prefs_definitions*.json' | head; f=$(find . -name 'prefs_definitions.json' | head -1); python3 -c \"import json,sys; d=json.load(open('$f')); print(json.dumps({k:v for k,v in d['vivaldi'].items() if 'down' in k.lower()})[:3000]); print(sorted(d['vivaldi'].keys()))\"; grep -o 'without_asking[a-z_]*' -r . | sort | uniq -c | head" }
