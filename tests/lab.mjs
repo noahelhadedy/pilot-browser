@@ -72,6 +72,7 @@ export function newHome() {
   // short path: a Unix socket path can hold 104 bytes at most
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(WIN ? os.tmpdir() : MAC ? "/private/tmp" : "/tmp", "plab-")));
   for (const d of ["Downloads", "Documents", "bin"]) fs.mkdirSync(path.join(home, d));
+  if (FF && process.platform === "linux") fs.mkdirSync(home + "/.config/mozilla/firefox", { recursive: true }); // where new versions live
   fakeClaude(home);
   return home;
 }
@@ -94,7 +95,7 @@ export const ids = (home) => { try { return fs.readdirSync(runDir(home)).filter(
 // The helper manifest the installer made, wherever this system keeps it.
 export function manifestOf(home, id = BROWSER) {
   if (WIN) { const out = execFileSync("reg.exe", ["query", `HKCU\\Software\\${BROWSERS[id].reg}\\NativeMessagingHosts\\com.pilot.bridge`, "/ve"]).toString(); return out.match(/REG_SZ\s+(.+?)\r?\n/)[1]; }
-  if (BROWSERS[id].firefox) return path.join(home, MAC ? "Library/Application Support/Mozilla/NativeMessagingHosts" : ".mozilla/native-messaging-hosts", "com.pilot.bridge.json");
+  if (BROWSERS[id].firefox) return path.join(home, MAC ? "Library/Application Support/Mozilla/NativeMessagingHosts" : (fs.existsSync(home + "/.mozilla") ? ".mozilla" : ".config/mozilla") + "/native-messaging-hosts", "com.pilot.bridge.json");
   return path.join(home, MAC ? "Library/Application Support" : ".config", BROWSERS[id][MAC ? "mac" : "linux"], "NativeMessagingHosts/com.pilot.bridge.json");
 }
 export function install(home, args = []) {
@@ -108,12 +109,15 @@ export function linkManifest(home, dir) {
   fs.mkdirSync(dir + "/NativeMessagingHosts", { recursive: true }); const m = manifestOf(home);
   if (fs.existsSync(m)) fs.copyFileSync(m, dir + "/NativeMessagingHosts/com.pilot.bridge.json");
 }
-export async function chrome(home, st, { udd = "udd", headed = false, ext = true, args = [], profile = "Default" } = {}) {
+export async function chrome(home, st, { udd = "udd", headed = false, ext = true, args = [], prefs } = {}) {
   const dir = path.join(home, udd); fs.mkdirSync(dir, { recursive: true });
   if (FF) return firefox({ exe: EXE, home, env: envFor(home), dir, st, headed: headed || !!process.env.HEADED, ext });
+  // Brave asks where to save every file; the install steps turn that off. (prefs: what a user could have set.)
+  const p0 = path.join(dir, "Default", "Preferences"); if (!prefs && BROWSER === "brave") prefs = { download: { prompt_for_download: false } };
+  if (prefs && !fs.existsSync(p0)) { fs.mkdirSync(path.dirname(p0), { recursive: true }); fs.writeFileSync(p0, JSON.stringify(prefs)); }
   linkManifest(home, dir);
-  const args0 = [`--user-data-dir=${dir}`, `--profile-directory=${profile}`, "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", ...(headed || process.env.HEADED ? [] : ["--headless=new"]), ...(WIN ? ["--do-not-de-elevate"] : []), "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "--ignore-certificate-errors", "--window-size=1440,900",
-    ...(process.platform === "linux" ? ["--no-sandbox"] : []), "--disable-features=DisableLoadExtensionCommandLineSwitch,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable", `--host-resolver-rules=MAP *:443 127.0.0.1:${st.https}, MAP *:80 127.0.0.1:${st.http}, EXCLUDE localhost, EXCLUDE 127.0.0.1`, ...args, "about:blank"];
+  const args0 = [`--user-data-dir=${dir}`, "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", ...((headed && !process.env.HEADLESS) || process.env.HEADED ? [] : ["--headless=new"]), ...(WIN ? ["--do-not-de-elevate"] : []), "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "--ignore-certificate-errors", "--window-size=1440,900",
+    ...(process.platform === "linux" ? ["--no-sandbox"] : []), "--disable-features=DisableLoadExtensionCommandLineSwitch,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable", `--host-resolver-rules=MAP *:443 127.0.0.1:${st.https}, MAP *:80 127.0.0.1:${st.http}, EXCLUDE localhost, EXCLUDE 127.0.0.1`, ...args.map((a) => a.replace("PILOT", path.join(home, "Pilot", "extension"))), "about:blank"];
   let err = ""; const p = spawn(EXE, args0, { env: envFor(home), stdio: ["pipe", "ignore", "pipe", "pipe", "pipe"] });
   p.stderr.on("data", (d) => (err += d)); p.on("error", (e) => (err += e));
   const c = cdp(p.stdio[3], p.stdio[4]);
@@ -130,7 +134,7 @@ export async function chrome(home, st, { udd = "udd", headed = false, ext = true
 export function cdp(out, inp) {
   let n = 0, buf = Buffer.alloc(0); const w = new Map(); out.on("error", () => {}); inp.on("error", () => {});
   inp.on("data", (d) => { buf = Buffer.concat([buf, d]); let i; while ((i = buf.indexOf(0)) >= 0) { const m = JSON.parse(buf.subarray(0, i).toString()); buf = buf.subarray(i + 1); const f = w.get(m.id); if (f) { w.delete(m.id); m.error ? f[1](new Error(m.error.message)) : f[0](m.result); } } });
-  const send = (method, params = {}, sessionId) => new Promise((r, j) => { w.set(++n, [r, j]); out.write(JSON.stringify({ id: n, method, params, sessionId }) + "\0"); });
+  const send = (method, params = {}, sessionId) => new Promise((r, j) => { w.set(++n, [r, j]); setTimeout(() => j(new Error("the browser did not answer " + method)), 40000).unref(); out.write(JSON.stringify({ id: n, method, params, sessionId }) + "\0"); });
   // run code inside the extension's own worker
   const worker = async (expr) => { const t = (await send("Target.getTargets")).targetInfos.find((x) => x.type === "service_worker" && x.url.includes(EXT_ID)); if (!t) return null; const { sessionId } = await send("Target.attachToTarget", { targetId: t.targetId, flatten: true });
     try { const r = await send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }, sessionId); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; } finally { await send("Target.detachFromTarget", { sessionId }).catch(() => {}); } };
@@ -163,8 +167,6 @@ export const ok = (c, m = "check failed") => { if (!c) throw new Error(m); };
 export const fails = async (p, re) => { try { const v = await p; throw Object.assign(new Error("expected a refusal, got " + JSON.stringify(v).slice(0, 200)), { mine: 1 }); } catch (e) { if (e.mine || !re.test(e.message)) throw e; return e.message.slice(0, 90); } };
 export async function lab(opts = {}) {
   const st = await sites(), home = newHome(), inst = install(home); if (!(await until(() => /Waiting for/.test(inst.out), 20000))) throw new Error("installer: " + inst.out);
-  // A second profile that already has Pilot, for the tests with two of them.
-  if (opts.second && !FF) { linkManifest(home, path.join(home, "udd")); await (await chrome(home, st, { ...opts, profile: "Profile 1" })).kill(); }
   const c = await chrome(home, st, opts); const id = await sockId(home); const res = await Promise.race([inst.done, sleep(15000).then(() => ({ code: "timeout", out: inst.out }))]);
   if (!id) { let log = ""; try { log = fs.readFileSync(path.join(runDir(home), "host.log"), "utf8"); } catch {} throw new Error("extension did not connect. " + c.err.slice(-600) + "\nhelper log: " + log); }
   console.log(`${c.version} (${BROWSER}) on ${process.platform}, connected as ${id}, installer ended with ${res.code}`);

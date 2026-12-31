@@ -29,6 +29,17 @@ const BROWSER = (() => {
   return /Firefox\//.test(names) ? "firefox" : /Edge?\b|Edg\//.test(names) ? "edge" : /Brave/.test(names) ? "brave" : /Vivaldi/.test(names) ? "vivaldi" : /Opera|OPR\//.test(names) ? "opera" : null;
 })();
 
+// Vivaldi calls itself Chrome everywhere, but adds a field of its own to every window and tab.
+let vivaldi = null;
+async function browserName() {
+  if (BROWSER) return BROWSER;
+  if (vivaldi === null) {
+    const [ws, ts] = await Promise.all([chrome.windows.getAll().catch(() => []), chrome.tabs.query({}).catch(() => [])]);
+    if (ws.length || ts.length) vivaldi = [...ws, ...ts].some((x) => "vivExtData" in x);
+  }
+  return vivaldi ? "vivaldi" : null;
+}
+
 // Social, marketplace and search sites: actions here are spaced out and capped (see pace).
 const SLOW_HOSTS = ["linkedin.com", "instagram.com", "facebook.com", "messenger.com", "x.com", "twitter.com", "threads.net",
   "threads.com", "tiktok.com", "snapchat.com", "reddit.com", "pinterest.com", "quora.com", "upwork.com", "fiverr.com",
@@ -131,7 +142,7 @@ function connect() {
     // It worked until now: try again at once. It ended right away (not installed yet): every 10 s.
     retryTimer = setTimeout(connect, Date.now() - since > 5000 ? 500 : 10000);
   });
-  profileEmail().then((email) => port && port.postMessage({ type: "hello", email, browser: BROWSER, version: VERSION }));
+  Promise.all([profileEmail(), browserName()]).then(([email, browser]) => port && port.postMessage({ type: "hello", email, browser, version: VERSION }));
 }
 chrome.runtime.onStartup.addListener(() => {
   chrome.storage.local.remove(["agentWin", "views", "emus", "adopted"]); // new browser session: old window and tab ids mean nothing now
@@ -416,6 +427,22 @@ const serialWin = (fn) => {
   winChain = p.catch(() => {});
   return p;
 };
+// Vivaldi's own interface is a web page: a new tab only starts to load once that page is drawn, so never in a window that
+// was minimized right away. Wait until it did, and show the window for a moment (without the focus) when it doesn't.
+async function drawn(tabId) {
+  if ((await browserName()) !== "vivaldi") return;
+  const ready = async (ms) => {
+    for (const end = Date.now() + ms; Date.now() < end; await wait(100)) {
+      const t = await chrome.tabs.get(tabId).catch(() => null);
+      if (!t || (t.width > 0 && t.status === "complete")) return true;
+    }
+    return false;
+  };
+  if (await ready(1500)) return;
+  const t = await chrome.tabs.get(tabId).catch(() => null);
+  if (t) await chrome.windows.update(t.windowId, { state: "normal", focused: false }).catch(() => {});
+  await ready(8000);
+}
 const newAgentTab = () => serialWin(newAgentTabNow);
 async function newAgentTabNow() {
   const win = await agentWindowId();
@@ -429,11 +456,13 @@ async function newAgentTabNow() {
     } else id = (await chrome.tabs.create({ windowId: win, url: "about:blank", active: true })).id;
     claimed.add(id);
     chrome.tabs.update(id, { autoDiscardable: false }).catch(() => {});
+    await drawn(id);
     await keepMinimized(win);
     return id;
   }
   const w = await chrome.windows.create({ url: "about:blank", focused: false, state: "minimized" });
   await chrome.storage.local.set({ agentWin: w.id });
+  await drawn(w.tabs[0].id);
   await fitWindow(w.id).catch(() => {});
   await keepMinimized(w.id);
   claimed.add(w.tabs[0].id);
@@ -453,6 +482,7 @@ async function handleWake(t) {
     if (await agentWindowId()) return chrome.tabs.remove(t.id).catch(() => {});
     await chrome.tabs.update(t.id, { url: "about:blank" }).catch(() => {});
     await chrome.storage.local.set({ agentWin: t.windowId });
+    await drawn(t.id);
     await chrome.windows.update(t.windowId, { state: "minimized" }).catch(() => {});
     await fitWindow(t.windowId).catch(() => {});
     await keepMinimized(t.windowId);
@@ -1112,7 +1142,7 @@ function pageOp(op, arg) {
     if (op === "secretFocus") {
       let el = arg.always || document.hasFocus() ? document.activeElement : null;
       while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
-      return { secret: isSecretField(el), url: location.href };
+      return { secret: isSecretField(el), url: location.href, frame: !!el && /^I?FRAME$/.test(el.tagName) };
     }
     if (op === "secretValues") {
       const out = [];
@@ -1347,7 +1377,19 @@ async function noSecretFocus(tabId) {
     if (f.secret && !isLocalDev(f.url)) throw new Error(SECRET_FIELD);
     return;
   }
-  const seen = await pageAll(tabId, "secretFocus").catch((e) => {
+  // Asks who is active in the page, not who "has the focus": a minimized window may say that nobody has it, and the keys
+  // would still land in the field. Goes from iframe to iframe; when it can't tell which one is active, a password field
+  // in any of them counts.
+  for (let f = 0, i = 0; i < 8; i++) {
+    const r = await page(tabId, "secretFocus", { always: true }, f).catch(() => null);
+    if (!r) break;
+    if (r.secret && !isLocalDev(r.url)) throw new Error(SECRET_FIELD);
+    if (!r.frame) return;
+    const h = await page(tabId, "frameHere", {}, f).catch(() => null);
+    if (!h || !(h.frameId > 0)) break;
+    f = h.frameId;
+  }
+  const seen = await pageAll(tabId, "secretFocus", { always: true }).catch((e) => {
     if (/error page|cannot access|cannot be scripted|could not run/i.test(String(e && e.message))) return []; // no page to type into
     throw e;
   });
@@ -1510,17 +1552,29 @@ async function pressCombo(tabId, combo) {
 const images = new Map();
 let imageSeq = 0;
 
-// On Linux a page in a minimized window draws nothing by itself: a picture can wait forever for the next frame. Asking
-// again makes the browser draw one, so ask until one of the requests is answered.
+// Off macOS a page in a minimized window may draw nothing by itself, and a picture waits forever for the next frame.
+// Asking again makes most browsers draw one. Opera on Windows also has to be told the page is active; when even that
+// doesn't help, the window comes up for a moment without taking the focus.
 async function shot(tabId, params, ms) {
   if (IS_MAC || chrome.debugger.CANNOT) return cdp(tabId, "Page.captureScreenshot", params, ms);
-  const end = Date.now() + ms, asked = [];
-  for (let wait = 500; ; wait = Math.min(4000, wait * 2)) {
-    asked.push(cdp(tabId, "Page.captureScreenshot", params, Math.max(1000, end - Date.now())));
-    const r = await Promise.race([...asked, new Promise((res) => setTimeout(res, wait))]);
-    asked.forEach((p) => p.catch(() => {}));
-    if (r) return r;
-    if (Date.now() > end) throw new Error("the page did not draw a picture in time; try again");
+  const t0 = Date.now(), asked = [];
+  let raised = null;
+  try {
+    for (let wait = 500, i = 0; ; wait = Math.min(2000, wait * 2), i++) {
+      asked.push(cdp(tabId, "Page.captureScreenshot", params, Math.max(1000, t0 + ms - Date.now())));
+      asked.at(-1).catch(() => {});
+      const r = await Promise.race([...asked, new Promise((res) => setTimeout(res, wait))]);
+      if (r) return r;
+      if (Date.now() - t0 > ms) throw new Error("the page did not draw a picture in time; try again");
+      if (i === 1) cdp(tabId, "Page.setWebLifecycleState", { state: "active" }, 3000).catch(() => {});
+      if (i === 3) {
+        const t = await chrome.tabs.get(tabId).catch(() => null);
+        const w = t && (await chrome.windows.get(t.windowId).catch(() => null));
+        if (w && w.state === "minimized") await chrome.windows.update((raised = w.id), { state: "normal", focused: false }).catch(() => {});
+      }
+    }
+  } finally {
+    if (raised) await keepMinimized(raised);
   }
 }
 async function grab(tabId) {
@@ -1866,7 +1920,7 @@ const commands = {
   },
   async whoami() {
     const { lastWake } = await chrome.storage.local.get("lastWake");
-    return { email: await profileEmail(), browser: BROWSER || "chrome", version: VERSION, codeStamp: CODE_STAMP, stoppedByUser: paused, lastWake, idleMs: inflight > 1 ? 0 : Date.now() - lastActivity };
+    return { email: await profileEmail(), browser: (await browserName()) || "chrome", version: VERSION, codeStamp: CODE_STAMP, stoppedByUser: paused, lastWake, idleMs: inflight > 1 ? 0 : Date.now() - lastActivity };
   },
   async reload() {
     setTimeout(() => chrome.runtime.reload(), 200);
@@ -2549,6 +2603,8 @@ const commands = {
       const list = (await chrome.downloads.search({ orderBy: ["-startTime"], limit: 5 })).filter((d) => new Date(d.startTime).getTime() >= after);
       const d = list[0];
       if (d && d.state === "complete") return { download: fmt(d) };
+      // No file name yet: the browser is asking the user where to save it, and that window holds up the page.
+      if (d && d.state === "in_progress" && !d.filename && Date.now() - new Date(d.startTime).getTime() > 4000) throw new Error(`the browser is asking where to save the file, and only the user can answer: ask them to choose in the Save window. To stop the question: the browser's settings, Downloads, turn off "Ask where to save each file before downloading" (Brave has it on from the start).`);
       if (d && d.state === "interrupted") throw new Error(`download failed: ${d.error} (${d.filename || d.url})`);
       await sleep(500);
     }

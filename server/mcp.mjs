@@ -72,7 +72,9 @@ async function ensureConnected() {
     await sleep(500);
     if (await canConnect()) return;
   }
-  const dir = BROWSERS[ME.browser].firefox ? "default" : profileDir(argEmail);
+  // Opening Firefox would not help: it forgets an add-on loaded by hand when it closes.
+  if (BROWSERS[ME.browser].firefox) throw new Error('Firefox is closed, or Pilot is not loaded in it. Ask the user to open Firefox and load Pilot again: about:debugging#/runtime/this-firefox, "Load Temporary Add-on", then the manifest.json in Pilot/extension-firefox in their home folder.');
+  const dir = profileDir(argEmail);
   const open = dir && openCommand(argEmail, dir, "https://pilot.invalid/wake");
   if (!open) throw new Error(ME.email.startsWith("profile-")
     ? `${BROWSER} is closed, or Pilot is off in this profile. Ask the user to open ${BROWSER} with that profile. (With several profiles, Pilot can only open the ones that are signed in to the browser.)`

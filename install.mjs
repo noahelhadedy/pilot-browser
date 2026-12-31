@@ -54,9 +54,11 @@ const done = [];
 const chromeToo = (id) => !BROWSERS[id].firefox && !browsers.includes("chrome");
 for (const id of browsers) {
   const b = BROWSERS[id];
+  // A batch file can only hold plain letters, a user name may have others: let Windows fill in the home folder.
+  const node = WIN && NODE.toLowerCase().startsWith(HOME.toLowerCase() + "\\") ? "%USERPROFILE%" + NODE.slice(HOME.length) : NODE;
   const run = path.join(APP, "host", WIN ? `run-${id}.cmd` : `run-${id}.sh`);
-  // %~dp0 (this file's folder) instead of the full path: a batch file can't hold every letter a user name can.
-  if (WIN) fs.writeFileSync(run, `@echo off\r\n"${NODE}" "%~dp0host.mjs" --browser ${id} %*\r\n`);
+  // %~dp0: this file's folder.
+  if (WIN) fs.writeFileSync(run, `@echo off\r\n"${node}" "%~dp0host.mjs" --browser ${id} %*\r\n`);
   else {
     fs.writeFileSync(run, `#!/bin/bash\nexec "${APP}/node.sh" "${APP}/host/host.mjs" --browser ${id} "$@"\n`);
     fs.chmodSync(run, 0o755);
@@ -87,7 +89,9 @@ if (chromium.length) say(`
 Now in ${chromium.length > 1 ? "the browser" : BROWSERS[chromium[0]].name}, in the profile Claude should use:
   1. Open chrome://extensions
   2. Turn on "Developer mode"
-  3. Click "Load unpacked" and choose: ${path.join(APP, "extension")}`);
+  3. Click "Load unpacked" and choose: ${path.join(APP, "extension")}${done.includes("brave") ? `
+  4. In Brave, open brave://settings/downloads and turn off "Ask where to save each file before downloading",
+     or every download waits for you in a Save window.` : ""}`);
 if (done.includes("firefox")) say(`
 For Firefox instead:
   1. Open about:debugging#/runtime/this-firefox

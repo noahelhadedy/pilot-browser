@@ -7,12 +7,25 @@ var chrome = (() => {
   const B = browser;
   const only = (o, keys) => Object.fromEntries(Object.entries(o).filter(([k]) => keys.includes(k)));
   const wrap = (base, extra) => new Proxy(base, { get: (t, k) => (k in extra ? extra[k] : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+  // A new tab first has a tiny made-up size (500x35): a click would land in the wrong place. Wait for the real one.
+  const sized = async (id) => {
+    for (let i = 0, same = 0, last = ""; i < 40 && same < 2; i++) {
+      const t = await B.tabs.get(id).catch(() => null); if (!t) return;
+      const w = await B.windows.get(t.windowId).catch(() => null); if (!w) return;
+      const now = `${t.width}x${t.height}`; const real = w.height - t.height < 260 && Math.abs(w.width - t.width) < 260; if (!t.active) return; same = now === last && real ? same + 1 : 0; last = now;
+      if (same < 2) await new Promise((r) => setTimeout(r, 25));
+    }
+  };
   return wrap(B, {
     action: { onClicked: B.browserAction.onClicked, setBadgeText: async (o) => B.browserAction.setBadgeText(o), setBadgeBackgroundColor: async (o) => B.browserAction.setBadgeBackgroundColor(o), setTitle: async (o) => B.browserAction.setTitle(o) },
     identity: { getProfileUserInfo: async () => ({}) },
     notifications: wrap(B.notifications, { create: (id, o) => B.notifications.create(id, only(o, ["type", "iconUrl", "title", "message"])) }),
-    windows: wrap(B.windows, { create: (o) => B.windows.create(only(o, ["url", "state", "type", "tabId"])) }),
-    tabs: wrap(B.tabs, { ungroup: async () => {} }),
+    windows: wrap(B.windows, { create: async (o) => { const w = await B.windows.create(only(o, ["url", "state", "type", "tabId"])); await sized(w.tabs[0].id); return w; } }),
+    tabs: wrap(B.tabs, {
+      ungroup: async () => {},
+      create: async (o) => { const t = await B.tabs.create(o); if (o.active !== false) await sized(t.id); return t; },
+      update: async (id, o) => { const t = await B.tabs.update(id, o); if (o && o.active) await sized(id); return t; },
+    }),
     debugger: self.pilotDebugger = {},
   });
 })();
@@ -38,6 +51,8 @@ var chrome = (() => {
   const atPoint = (x, y) => {
     let el = document.elementFromPoint(x, y);
     while (el && el.shadowRoot) { const i = el.shadowRoot.elementFromPoint(x, y); if (!i || i === el) break; el = i; }
+    // A page that just opened isn't drawn yet, and then nothing is found at any place: try again in a moment.
+    if ((!el || el === document.documentElement) && performance.now() < 3000) return { early: true };
     if (!el || !/^I?FRAME$/.test(el.tagName)) return { here: true };
     const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
     return { frameId: browser.runtime.getFrameId(el), x: x - r.left - el.clientLeft - parseFloat(cs.paddingLeft), y: y - r.top - el.clientTop - parseFloat(cs.paddingTop) };
@@ -201,7 +216,7 @@ var chrome = (() => {
   });
   const nav = browser.webNavigation;
   nav.onBeforeNavigate.addListener((d) => { if (d.frameId === 0 && attached.has(d.tabId)) { emit(d.tabId, "Page.frameRequestedNavigation", { frameId: "main" }); emit(d.tabId, "Page.frameStartedLoading", { frameId: "main" }); } });
-  nav.onCommitted.addListener((d) => { if (!attached.has(d.tabId)) return; hook(d.tabId, d.frameId); if (d.frameId === 0) emit(d.tabId, "Page.frameNavigated", { frame: { id: "main" } }); });
+  nav.onCommitted.addListener((d) => { if (!attached.has(d.tabId)) return; hook(d.tabId, d.frameId); if (d.frameId === 0) attached.get(d.tabId).used = false; if (d.frameId === 0) emit(d.tabId, "Page.frameNavigated", { frame: { id: "main" } }); });
   for (const e of [nav.onCompleted, nav.onErrorOccurred]) e.addListener((d) => { if (d.frameId === 0 && attached.has(d.tabId)) emit(d.tabId, "Page.frameStoppedLoading", { frameId: "main" }); });
 
   const wr = browser.webRequest, ALL = { urls: ["<all_urls>"] }; const reqs = new Map();
@@ -234,10 +249,11 @@ var chrome = (() => {
   D.attach = async ({ tabId }) => { if (attached.has(tabId)) return; attached.set(tabId, { events: "p" + Math.random().toString(36).slice(2) }); await hook(tabId); };
   D.detach = async ({ tabId }) => { const s = attached.get(tabId); if (s && s.answer) s.answer({ ok: false }); attached.delete(tabId); };
   // Would the page ask "Leave site?" (unsaved input)?
-  D.unsaved = (tabId) => run(tabId, () => { const e = document.createEvent("BeforeUnloadEvent"); e.initEvent("beforeunload", false, true); return !window.dispatchEvent(e) || !!e.returnValue; }, [], { world: "MAIN" }).catch(() => false);
+  // Like the browser, only when something was clicked or typed there since it loaded.
+  D.unsaved = async (tabId) => !!(attached.get(tabId) || {}).used && run(tabId, () => { const e = document.createEvent("BeforeUnloadEvent"); e.initEvent("beforeunload", false, true); return !window.dispatchEvent(e) || !!e.returnValue; }, [], { world: "MAIN" }).catch(() => false);
   // The frame that has the keyboard focus (iframes inside iframes too).
   D.focusedFrame = async (tabId) => { let f = 0; for (let i = 0; i < 6; i++) { const n = await run(tabId, focusHere, [], { frameId: f }); if (!n || n < 0) break; f = n; } return f; };
-  const inFrame = async (tabId, x, y) => { let f = 0; for (let i = 0; i < 6; i++) { const r = await run(tabId, atPoint, [x, y], { frameId: f }); if (r.here || !(r.frameId > 0)) break; f = r.frameId; x = r.x; y = r.y; } return { frameId: f, x, y }; };
+  const inFrame = async (tabId, x, y) => { let f = 0; for (let i = 0, late = 0; i < 6; i++) { const r = await run(tabId, atPoint, [x, y], { frameId: f }); if (r.early) { if (++late > 10) break; await sleep(50); i--; continue; } if (r.here || !(r.frameId > 0)) break; f = r.frameId; x = r.x; y = r.y; } return { frameId: f, x, y }; };
   const b64blob = async (blob) => { const u = new Uint8Array(await blob.arrayBuffer()); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
 
   const does = {
@@ -248,7 +264,7 @@ var chrome = (() => {
     },
     "Page.captureScreenshot": async (t, p) => {
       const dpr = await run(t, () => devicePixelRatio); const c = p.clip; const jpeg = p.format === "jpeg";
-      const url = await browser.tabs.captureTab(t, { format: jpeg ? "jpeg" : "png", ...(jpeg ? { quality: p.quality || 88 } : {}), ...(c ? { rect: { x: c.x, y: c.y, width: c.width, height: c.height }, scale: (c.scale || 1) * dpr } : {}) });
+      const url = await browser.tabs.captureTab(t, { format: jpeg ? "jpeg" : "png", ...(jpeg ? { quality: p.quality || 88 } : {}), ...(c ? { rect: { x: Math.round(c.x), y: Math.round(c.y), width: Math.round(c.width), height: Math.round(c.height) }, scale: (c.scale || 1) * dpr } : {}) });
       if (p.format !== "webp") return { data: url.slice(url.indexOf(",") + 1) };
       const bmp = await createImageBitmap(await (await fetch(url)).blob()); const k = new OffscreenCanvas(bmp.width, bmp.height); k.getContext("2d").drawImage(bmp, 0, 0); return { data: await b64blob(await k.convertToBlob({ type: "image/webp", quality: 0.88 })) };
     },
@@ -278,13 +294,24 @@ var chrome = (() => {
     "Network.emulateNetworkConditions": async (t, p) => { const s = attached.get(t); if (s) s.offline = p.offline; },
     // A normal size (not a phone): Firefox resizes Claude's own window.
     "Emulation.setDeviceMetricsOverride": async (t, p) => {
-      const { windowId } = await browser.tabs.get(t); const m = await run(t, () => [outerWidth - innerWidth, outerHeight - innerHeight]).catch(() => [0, 86]);
-      await browser.windows.update(windowId, { width: p.width + m[0], height: p.height + m[1] }); await sleep(150); const w = await browser.windows.get(windowId); if (w.state !== "minimized") await browser.windows.update(windowId, { state: "minimized" });
+      const { windowId } = await browser.tabs.get(t); const size = () => run(t, () => [innerWidth, innerHeight]);
+      // The frame around the page differs per system: set, measure, correct.
+      let now = await size();
+      for (let i = 0; i < 4 && (now[0] !== p.width || now[1] !== p.height); i++) {
+        const o = await browser.windows.get(windowId), before = String(now);
+        // Never far from what was asked, even when the page answers late with its old size.
+        const near = (v, want) => Math.max(want, Math.min(want + 260, v));
+        await browser.windows.update(windowId, { width: near(o.width + p.width - now[0], p.width), height: near(o.height + p.height - now[1], p.height) });
+        for (let k = 0; k < 12; k++) { await sleep(50); now = await size(); if (String(now) !== before) { await sleep(60); now = await size(); break; } }
+      }
+      const w = await browser.windows.get(windowId); if (w.state !== "minimized") await browser.windows.update(windowId, { state: "minimized" });
+      if (now[0] !== p.width || now[1] !== p.height) throw new Error(`Firefox made the page ${now[0]}x${now[1]}, the closest it can get to ${p.width}x${p.height} here`);
     },
   };
   const NOTHING = /^(Page\.enable|Network\.enable|Log\.enable|Runtime\.(enable|releaseObject)|Emulation\.(setFocusEmulationEnabled|clearDeviceMetricsOverride|setTouchEmulationEnabled)|Network\.setUserAgentOverride)$/;
   D.sendCommand = async ({ tabId }, method, params = {}) => {
     if (!attached.has(tabId)) throw new Error("Debugger is not attached to the tab");
+    if (/^Input\./.test(method) && params.type !== "mouseMoved") attached.get(tabId).used = true;
     if (does[method]) return (await does[method](tabId, params)) || {};
     if (NOTHING.test(method)) return {};
     throw new Error(`${method} is not available in Firefox`);

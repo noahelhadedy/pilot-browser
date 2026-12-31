@@ -18,9 +18,9 @@ await test("home folder with a space, an accent and an ampersand + run twice", a
   const a = await install(h).done, b = await install(h).done; s.close(); ok(!a.code && !b.code, a.out + b.out);
   const j = JSON.parse(fs.readFileSync(manifestOf(h), "utf8")); ok(fs.existsSync(j.path), j.path);
   // Start the helper the way a browser does and say hello: it must open this profile's connection.
-  const p = WIN ? execHello(h, "cmd.exe", ["/d", "/c", j.path]) : execHello(h, j.path, []); const id = await until(() => fs.existsSync(path.join(runDir(h), WIN ? "t@x.co.pipe" : "t@x.co.sock")) || (BROWSER !== "chrome" && fs.readdirSync(runDir(h)).some((f) => f.startsWith("t@x.co+"))), 8000); p.stdin.end(); await sleep(400); wipe(h0); ok(id, "the helper did not start");
+  const p = WIN ? execHello(h, "cmd.exe", ["/d", "/s", "/c", `""${j.path}""`]) : execHello(h, j.path, []); const id = await until(() => fs.existsSync(path.join(runDir(h), WIN ? "t@x.co.pipe" : "t@x.co.sock")) || (BROWSER !== "chrome" && fs.readdirSync(runDir(h)).some((f) => f.startsWith("t@x.co+"))), 8000); p.stdin.end(); await sleep(400); wipe(h0); ok(id, "the helper did not start");
 });
-function execHello(h, cmd, args) { const p = spawnChild(cmd, args, { env: envFor(h), stdio: ["pipe", "ignore", "inherit"] }); const b = Buffer.from(JSON.stringify({ type: "hello", email: "t@x.co", version: "test" })), n = Buffer.alloc(4); n.writeUInt32LE(b.length); p.stdin.write(Buffer.concat([n, b])); return p; }
+function execHello(h, cmd, args) { const p = spawnChild(cmd, args, { env: envFor(h), stdio: ["pipe", "ignore", "inherit"], windowsVerbatimArguments: true }); const b = Buffer.from(JSON.stringify({ type: "hello", email: "t@x.co", version: "test" })), n = Buffer.alloc(4); n.writeUInt32LE(b.length); p.stdin.write(Buffer.concat([n, b])); return p; }
 await test("no Node: says so", () => {
   const h = newHome(); const r = WIN ? spawnSync("cmd.exe", ["/d", "/c", path.join(SRC, "install.cmd")], { env: { SystemRoot: process.env.SystemRoot, USERPROFILE: h, PATH: `${process.env.SystemRoot}\\System32` } }) : spawnSync("/bin/bash", [SRC + "/install.sh"], { env: { HOME: h, PATH: fs.existsSync("/usr/bin/node") ? "/nothing" : "/usr/bin:/bin" } });
   wipe(h); ok(r.status === 1 && /Node.js is missing/.test(r.stdout), String(r.stdout) + r.stderr);

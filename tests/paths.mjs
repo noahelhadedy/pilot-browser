@@ -3,7 +3,7 @@
 import { FF, WIN, MAC, BROWSER, EXE, newHome, envFor, until, wipe, install, manifestOf, test, ok, summary, sleep } from "./lab.mjs"; import fs from "node:fs"; import path from "node:path"; import { spawn, execFileSync } from "node:child_process";
 import { BROWSERS } from "../shared/platform.mjs"; const b = BROWSERS[BROWSER];
 await test("data folder is where Pilot expects it", async () => {
-  const h = newHome(); const win = b.win && path.join(h, "AppData", b.win[0].endsWith("Roaming") ? "Roaming" : "Local", b.win[1]); const want = path.normalize(WIN ? win : path.join(h, MAC ? "Library/Application Support" : ".config", b[MAC ? "mac" : "linux"]));
+  const h = newHome(); const win = b.win && path.join(h, "AppData", b.win[0].endsWith("Roaming") ? "Roaming" : "Local", b.win[1]); const want = path.normalize(FF && !WIN && !MAC ? path.join(h, ".config/mozilla/firefox") : WIN ? win : path.join(h, MAC ? "Library/Application Support" : ".config", b[MAC ? "mac" : "linux"]));
   const p = spawn(EXE, FF ? ["-no-remote", "about:blank"] : ["--no-first-run", "--no-default-browser-check", ...(process.platform === "linux" ? ["--no-sandbox"] : []), ...(MAC ? ["--use-mock-keychain"] : []), "about:blank"], { env: envFor(h), stdio: "ignore" });
   const found = await until(() => fs.existsSync(path.join(want, FF ? "profiles.ini" : "Local State")), 25000); const real = fs.readdirSync(h, { recursive: true }).filter((f) => /(Local State|profiles\.ini)$/.test(String(f))).slice(0, 3);
   if (WIN) try { execFileSync("taskkill", ["/pid", String(p.pid), "/t", "/f"], { stdio: "ignore" }); } catch {} else p.kill(); await sleep(500); wipe(h); ok(found, `expected ${want}, found ${real.join(" , ") || "none"}`); return want.slice(h.length + 1);
