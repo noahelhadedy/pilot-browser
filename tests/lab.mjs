@@ -86,7 +86,8 @@ export function newHome() {
 // Stands in for Claude Code: writes down what the installer asks it to do.
 export function fakeClaude(home) {
   fs.mkdirSync(path.join(home, "bin"), { recursive: true });
-  if (WIN) fs.writeFileSync(path.join(home, "bin", "claude.cmd"), `@echo off\r\necho %*>> "${home}\\claude.log"\r\n`);
+  // %~dp0 = the folder this file is in: a folder name written into the file itself would be read in the console's old alphabet
+  if (WIN) fs.writeFileSync(path.join(home, "bin", "claude.cmd"), `@echo off\r\necho %*>> "%~dp0..\\claude.log"\r\n`);
   else fs.writeFileSync(home + "/bin/claude", `#!/bin/bash\necho "$*" >> "${home}/claude.log"\n`, { mode: 0o755 });
 }
 export const envFor = (home, extra = {}) => {
@@ -101,7 +102,7 @@ export const addressOf = (home, id) => (WIN ? fs.readFileSync(path.join(runDir(h
 export const ids = (home) => { try { return fs.readdirSync(runDir(home)).filter((f) => /\.(sock|pipe)$/.test(f)).map((f) => f.slice(0, -5)); } catch { return []; } };
 // The helper manifest the installer made, wherever this system keeps it.
 export function manifestOf(home, id = BROWSER) {
-  if (WIN) { const out = execFileSync("reg.exe", ["query", `HKCU\\Software\\${BROWSERS[id].reg}\\NativeMessagingHosts\\com.pilot.bridge`, "/ve"]).toString(); return out.match(/REG_SZ\s+(.+?)\r?\n/)[1]; }
+  if (WIN) { return execFileSync("powershell.exe", ["-NoProfile", "-Command", `[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-Item 'HKCU:\\Software\\${BROWSERS[id].reg}\\NativeMessagingHosts\\com.pilot.bridge').GetValue('')`]).toString().trim(); }
   if (BROWSERS[id].firefox) return path.join(home, MAC ? "Library/Application Support/Mozilla/NativeMessagingHosts" : ".mozilla/native-messaging-hosts", "com.pilot.bridge.json");
   return path.join(home, MAC ? "Library/Application Support" : ".config", BROWSERS[id][MAC ? "mac" : "linux"], "NativeMessagingHosts/com.pilot.bridge.json");
 }

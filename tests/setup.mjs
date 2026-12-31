@@ -13,8 +13,8 @@ await test("two profiles with the same name part, a very long one, two browsers"
   const r = await install(h).done; ss.forEach((s) => s.close()); const n = added(h).map((l) => l.split(" ")[4]); wipe(h);
   ok(r.code === 0 && new Set(n).size === 4, r.out.slice(-300) + n); ok(n.every((x) => `mcp__${x}__read_network_requests`.length <= 64), n.join()); return n.join(", ");
 });
-await test("home folder with a space, an accent and an ampersand + run twice", async () => {
-  const h0 = newHome(), h = path.join(h0, "Zoé Doe & Co"); fakeClaude(h); const s = await sock(h, "j@gmail.com");
+await test("home folder with a space, an accent, Arabic and an ampersand + run twice", async () => {
+  const h0 = newHome(), h = path.join(h0, "Zoé نوح & Co"); fakeClaude(h); const s = await sock(h, "j@gmail.com");
   const a = await install(h).done, b = await install(h).done; s.close(); ok(!a.code && !b.code, a.out + b.out);
   const j = JSON.parse(fs.readFileSync(manifestOf(h), "utf8")); ok(fs.existsSync(j.path), j.path);
   // Start the helper the way a browser does and say hello: it must open this profile's connection.
