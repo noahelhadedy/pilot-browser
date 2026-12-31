@@ -13,7 +13,7 @@ const VERSION = chrome.runtime.getManifest().version;
 // Bump on every code change: a profile that was shut down can wake up running Chrome's cached copy of the old
 // code (the manifest is re-read, the service worker isn't). The MCP server compares this with the file on disk
 // and reloads the extension when they differ.
-const CODE_STAMP = "1.1.0.4";
+const CODE_STAMP = "1.1.0.5";
 const IDLE_DETACH_MS = 2 * 60 * 1000; // the yellow "debugging" bar goes away 2 min after Claude stops
 const FRAME_MAX_W = 1280; // screenshots are scaled to fit this frame; Claude's coordinates use the frame
 const FRAME_MAX_H = 900;
@@ -148,7 +148,7 @@ function connect() {
   Promise.all([profileEmail(), browserName()]).then(([email, browser]) => port && port.postMessage({ type: "hello", email, browser, version: VERSION }));
 }
 chrome.runtime.onStartup.addListener(() => {
-  chrome.storage.local.remove(["agentWin", "views", "emus", "adopted"]); // new browser session: old window and tab ids mean nothing now
+  chrome.storage.local.remove(["agentWin", "views", "emus", "adopted", "ours"]); // new browser session: old window and tab ids mean nothing now
   connect();
 });
 chrome.runtime.onInstalled.addListener((d) => {
@@ -450,6 +450,20 @@ function stayDown(winId) {
 const claimed = new Set();
 const closing = new Set(); // tabs that tabs_close is closing right now
 let winChain = Promise.resolve();
+// The tabs that Pilot, or a page of its own, opened. Others can turn up in Claude's window too: with "Continue where you
+// left off" on, the browser puts saved tabs in the first window it finds. Those are the user's, and Pilot never closes them.
+// (Firefox and Safari don't put saved tabs there, and don't always say which page opened a tab.)
+const ours = new Set();
+const isOurs = (t) => !!chrome.debugger.CANNOT || ours.has(t.id);
+const oursLoaded = chrome.storage.local.get(["ours", "agentWin"]).then(async (st) => {
+  // No list yet, but a window: it was opened by the version before this one.
+  for (const id of st.ours || (st.agentWin ? (await chrome.tabs.query({ windowId: st.agentWin })).map((t) => t.id) : [])) ours.add(id);
+}).catch(() => {});
+const saveOurs = () => oursLoaded.then(() => chrome.storage.local.set({ ours: [...ours] })).catch(() => {});
+function markOurs(tabId) {
+  ours.add(tabId);
+  return saveOurs();
+}
 const serialWin = (fn) => {
   const p = winChain.then(fn);
   winChain = p.catch(() => {});
@@ -491,6 +505,7 @@ async function newAgentTabNow() {
       if (!blank.active) await chrome.tabs.update(id, { active: true });
     } else id = (await chrome.tabs.create({ windowId: win, url: "about:blank", active: true })).id;
     claimed.add(id);
+    await markOurs(id);
     chrome.tabs.update(id, { autoDiscardable: false }).catch(() => {});
     await drawn(id);
     await keepMinimized(win);
@@ -514,6 +529,7 @@ async function newAgentTabNow() {
   await keepMinimized(w.id);
   stayDown(w.id);
   claimed.add(w.tabs[0].id);
+  await markOurs(w.tabs[0].id);
   chrome.tabs.update(w.tabs[0].id, { autoDiscardable: false }).catch(() => {});
   return w.tabs[0].id;
 }
@@ -530,6 +546,7 @@ async function handleWake(t) {
     if (await agentWindowId()) return chrome.tabs.remove(t.id).catch(() => {});
     await chrome.tabs.update(t.id, { url: "about:blank" }).catch(() => {});
     await chrome.storage.local.set({ agentWin: t.windowId });
+    await markOurs(t.id);
     await drawn(t.id);
     await chrome.windows.update(t.windowId, { state: "minimized" }).catch(() => {});
     await fitWindow(t.windowId).catch(() => {});
@@ -559,7 +576,7 @@ const BLANK_IDLE = 2 * 60000;
 const PAGES_IDLE = 30 * 60000;
 const isBlank = (t) => {
   const u = t.pendingUrl || t.url || "";
-  return !u || u === "about:blank" || /^chrome:\/\/newtab/.test(u);
+  return !u || u === "about:blank" || /^[a-z]+:\/\/(vivaldi-webui\/)?(newtab|new-tab-page|startpage)/.test(u);
 };
 async function tidyUp({ force = false, self = 0 } = {}) {
   if (inflight > self || signins.size) return { skipped: "Claude is working" };
@@ -568,8 +585,20 @@ async function tidyUp({ force = false, self = 0 } = {}) {
   const win = await agentWindowId();
   const done = [];
   if (win) {
+    await oursLoaded;
     const tabs = await chrome.tabs.query({ windowId: win });
-    if (tabs.every(isBlank)) {
+    const users = tabs.filter((t) => !isBlank(t) && !isOurs(t));
+    if (users.length) {
+      // Give the window to the user as it is, without Claude's own tabs. The next call gets a new window.
+      if (idle >= PAGES_IDLE || tabs.every((t) => isBlank(t) || users.includes(t))) {
+        const { adopted = [] } = await chrome.storage.local.get("adopted");
+        await serialWin(async () => {
+          await chrome.storage.local.remove("agentWin");
+          for (const t of tabs) if (!users.includes(t) && !adopted.includes(t.id)) await chrome.tabs.remove(t.id).catch(() => {});
+        });
+        done.push(`left window ${win} to the user: ${users.length} of its tabs are not Claude's`);
+      }
+    } else if (tabs.every(isBlank)) {
       await chrome.windows.remove(win).catch(() => {});
       done.push(`closed Claude's blank window ${win}`);
     } else if (idle >= PAGES_IDLE) {
@@ -607,7 +636,7 @@ async function openedByClaude(t, win) {
   for (let hops = 0; id && hops < 4; hops++) {
     const o = await chrome.tabs.get(id).catch(() => null);
     if (!o) return false;
-    if (o.windowId === win || popups.has(o.id)) {
+    if ((o.windowId === win && isOurs(o)) || popups.has(o.id)) {
       popups.add(t.id);
       return true;
     }
@@ -617,6 +646,8 @@ async function openedByClaude(t, win) {
 }
 chrome.tabs.onCreated.addListener(async (t) => {
   if (!t.openerTabId) return;
+  await oursLoaded;
+  if (ours.has(t.openerTabId)) markOurs(t.id);
   const win = await agentWindowId();
   if (!win || t.windowId === win || !(await openedByClaude(t, win))) return;
   chrome.windows.update(t.windowId, { state: "minimized" }).catch(() => {});
@@ -799,6 +830,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   dbg.delete(tabId);
   navFail.delete(tabId);
   popups.delete(tabId);
+  if (ours.delete(tabId)) saveOurs();
   const { views = {}, emus = {}, adopted = [] } = await chrome.storage.local.get(["views", "emus", "adopted"]);
   if (!(tabId in views) && !(tabId in emus) && !adopted.includes(tabId)) return;
   delete views[tabId];
@@ -2171,6 +2203,7 @@ const commands = {
       await chrome.tabs.move(tabId, { windowId: win, index: -1 });
     }
     await chrome.tabs.update(tabId, { active: true });
+    await markOurs(tabId); // Claude's for now; the adopted list says that it goes back
     const { adopted = [] } = await chrome.storage.local.get("adopted");
     await chrome.storage.local.set({ adopted: [...adopted.filter((id) => id !== tabId).slice(-50), tabId] });
     return tabInfo(tabId);
