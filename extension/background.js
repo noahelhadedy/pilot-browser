@@ -1473,7 +1473,11 @@ function input(tabId, method, params, ms) {
   const s = dbg.get(tabId);
   if (s && params.type !== "mouseMoved") s.used = true;
   if (s && s.dialog) return Promise.resolve({ dialog: true });
-  return untilDialog(tabId, vivaldi && /^Input\./.test(method) ? inVivaldi(tabId, () => cdp(tabId, method, params, ms)) : cdp(tabId, method, params, ms));
+  return untilDialog(tabId, vivaldi && /^Input\./.test(method) ? inVivaldi(tabId, async () => {
+    // Vivaldi gives a page the keyboard only once it was pressed on. A press without a button does that too, and the page doesn't notice.
+    if (!/Mouse/.test(method)) for (const type of ["mousePressed", "mouseReleased"]) await cdp(tabId, "Input.dispatchMouseEvent", { type, x: -20, y: -20, button: "none", clickCount: 1 }, 5000).catch(() => {});
+    return cdp(tabId, method, params, ms);
+  }) : cdp(tabId, method, params, ms));
 }
 // In Vivaldi all tabs of a window share one keyboard, and it needs a moment to follow a change of tab: what is typed could land in
 // another tab that was used meanwhile (two Claude sessions at once). So one action at a time, each with its own tab in front.
@@ -1499,8 +1503,16 @@ const inVivaldi = (tabId, fn) => vivTurn(async () => {
     vivAt = Date.now();
   }
   if (vivTab === tabId || !t.active) await sleep(Math.max(0, vivAt + 300 - Date.now()));
+  // Does it draw? If not (just raised, or another window came over it), down and up again wakes it.
+  for (let i = 0; i < 3 && !(await draws(tabId)); i++) {
+    for (const state of ["minimized", "normal"]) {
+      await chrome.windows.update(t.windowId, state === "normal" ? { state, focused: false } : { state }).catch(() => {});
+      await sleep(400);
+    }
+  }
   return fn();
 });
+const draws = (tabId) => ((dbg.get(tabId) || {}).dialog ? true : Promise.race([cdp(tabId, "Runtime.evaluate", { expression: "new Promise((r) => requestAnimationFrame(() => r(1)))", awaitPromise: true }, 3000).then(() => true, () => false), sleep(1500).then(() => false)]));
 // Vivaldi stops drawing a minimized window, and clicks then take seconds: there Claude's window stays open while it works.
 async function vivUp(winId) {
   const w = await chrome.windows.get(winId).catch(() => null);
