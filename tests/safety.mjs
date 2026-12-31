@@ -1,5 +1,5 @@
 // What Pilot must refuse, hide or stop.
-import { FF, WIN, lab, test, ok, fails, sleep, until, mcp } from "./lab.mjs"; import fs from "node:fs"; import path from "node:path";
+import { LITE as FF, WIN, lab, test, ok, fails, sleep, until, mcp } from "./lab.mjs"; import fs from "node:fs"; import path from "node:path";
 const L = await lab(), { m, home, c } = L, B = "https://shop.example"; const tab = (await m.call("tabs_create", { url: B + "/app" })).tabId; const T = (o = {}) => ({ tabId: tab, ...o });
 const js = (t) => m.call("javascript_tool", T({ text: t })); const act = (action, o = {}) => m.call("computer", T({ action, ...o })); const ref = async (q) => String(await m.call("find", T({ query: q }))).match(/\[(ref_[\d-]+)\]/)[1]; const nav = (url) => m.call("navigate", T({ url }));
 const BLK = /banking, payments|only http/;

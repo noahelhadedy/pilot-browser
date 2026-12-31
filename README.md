@@ -4,7 +4,7 @@
 
 Let Claude Code use your real browser. It opens pages, reads, clicks, types and takes screenshots, in its own minimized window, so your own tabs stay where they are.
 
-It works on macOS, Windows and Linux, in Chrome and the browsers built on it, and in Firefox with some limits. [What works where](#what-works-where).
+It works on macOS, Windows and Linux, in Chrome and the browsers built on it, and in Firefox and Safari with some limits. [What works where](#what-works-where).
 
 Everything runs on your computer. Pilot has no account and no server of its own.
 
@@ -53,6 +53,14 @@ Keep **Developer mode** on. The browser turns Pilot off without it.
 
 **Firefox** has its own step. Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on** and choose `manifest.json` inside `Pilot/extension-firefox`. Firefox forgets it when it closes, so you do this again after each restart.
 
+**Safari** (Mac only) has no extension to load. Run the installer with `--browser safari`:
+
+```bash
+bash pilot-browser/install.sh --browser safari
+```
+
+It shows you the two settings to turn on in Safari and the questions macOS will ask, then waits until Safari answers.
+
 For another profile or browser, load the extension there too and run the installer again. Each one gets its own name in Claude Code, like `pilot-sam` for sam@gmail.com in Chrome, `pilot-sam-work-com` for sam@work.com and `pilot-sam-edge` for Edge. Keep the `Pilot` folder: the browser runs the extension from it.
 
 To update, run `git pull` in the folder you cloned, then the installer again.
@@ -74,9 +82,16 @@ Other browsers built on Chrome, like Arc, should work: run the installer with `-
 - A PDF is a picture of the page, so its text can't be selected
 - Bodies in network requests are kept for fetch and XHR only
 
-**The window.** On macOS Claude's window stays minimized. On Windows and Linux it can show for a moment when Claude takes a screenshot or clicks, without taking the keyboard from you. Vivaldi opens it in front of you for a moment when Claude starts.
+**The window.** On macOS Claude's window stays minimized. On Windows and Linux it can show for a moment when Claude takes a screenshot or clicks, without taking the keyboard from you. In Vivaldi it stays open while Claude works, and goes down about 15 seconds after the last action.
 
-@@SAFARI@@
+**In Safari** Pilot has less to work with. Apple only allows extensions that come through its developer program, so Pilot uses what macOS offers for controlling apps. Everything said about Firefox above applies, and:
+
+- Frames from another site, like an embedded payment form or video, are closed to Claude
+- Alerts and questions from a page are answered at once, with Cancel, unless Claude said its answer before
+- Claude can't take over a tab you have open, wait for downloads or record a GIF
+- There is no Stop button in the toolbar. To stop Claude, stop it in Claude Code
+- For screenshots, the app you run Claude Code in needs the Screen Recording permission. Without it the rest still works
+- "Allow JavaScript from Apple Events" lets any app you have allowed to control Safari work in its pages, not only Pilot
 
 ## When a site needs you to sign in
 
@@ -127,7 +142,7 @@ It works the same way for one-time codes. The first time, your system may ask yo
 
 Claude can use every site you are signed in to in that profile. If you want to limit it, make a separate browser profile for Claude.
 
-- **Stop button.** Click Pilot in the toolbar and Claude stops at once. Click again to let it work.
+- **Stop button.** Click Pilot in the toolbar and Claude stops at once. Click again to let it work. Safari doesn't have it.
 - **Passwords.** Pilot doesn't type, paste or drop anything into password, one-time code and card fields, except on localhost, and hides what is in them from Claude.
 - **Money.** A built-in list of banking, payment, crypto and trading sites is blocked, and so is any site with "bank" in its address. The list is not complete, so don't rely on it alone.
 - **Secrets.** Tokens and keys are masked in what Claude reads, as far as Pilot can recognise them.
@@ -145,13 +160,15 @@ Any program running under your user could talk to Pilot's local connection. Inst
 Claude Code  ->  server/mcp.mjs  ->  local connection  ->  host/host.mjs  ->  extension  ->  your tab
 ```
 
+In Safari, `safari/safari.mjs` takes the place of the helper and the extension.
+
 `server` is the MCP server Claude talks to. `host` is a small helper that the browser starts. `extension` does the work in the page. There are no dependencies to install.
 
 Chrome and the browsers built on it show a "started debugging this browser" bar while Claude works. It goes away about two minutes after the last action.
 
 ## Remove
 
-1. Remove Pilot in `chrome://extensions`, or in `about:addons` in Firefox
+1. Remove Pilot in `chrome://extensions`, or in `about:addons` in Firefox. In Safari, turn off "Allow JavaScript from Apple Events" in Settings, Developer
 2. Run `claude mcp list`, then `claude mcp remove -s user <pilot name>`
 3. Delete the `Pilot` folder in your home folder
 4. Delete what is left:

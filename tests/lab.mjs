@@ -4,12 +4,16 @@
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import http from "node:http"; import https from "node:https";
 import net from "node:net"; import { spawn, execFileSync, execSync } from "node:child_process"; import readline from "node:readline"; import { fileURLToPath } from "node:url";
 import { WIN, MAC, BROWSERS, exePath, EXT_ID } from "../shared/platform.mjs";
-import { firefox } from "./firefox.mjs";
+import { firefox } from "./firefox.mjs"; import { safari, safariCopy, safariNet } from "./safari.mjs";
 export { WIN, MAC };
-export const SRC = process.env.PILOT_SRC || path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SRC0 = process.env.PILOT_SRC || path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+export { SRC0 as SRC };
 export const BROWSER = process.env.PILOT_BROWSER || "chrome";
 export const FF = !!BROWSERS[BROWSER].firefox;
-export const EXE = process.env.PILOT_EXE || (() => { const p = exePath(BROWSER); if (!p) throw new Error(BROWSER + " is not installed here"); return MAC ? path.join(p, "Contents/MacOS", path.basename(p, ".app")) : p; })();
+export const SAF = !!BROWSERS[BROWSER].safari;
+export const LITE = FF || SAF; // no phones, dark mode and the like; clicks made by script
+export const NAME = BROWSERS[BROWSER].name;
+export const EXE = SAF ? "Safari" : process.env.PILOT_EXE || (() => { const p = exePath(BROWSER); if (!p) throw new Error(BROWSER + " is not installed here"); return MAC ? path.join(p, "Contents/MacOS", path.basename(p, ".app")) : p; })();
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const until = async (f, ms = 15000, gap = 100) => { const e = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > e) return null; await sleep(gap); } };
 
@@ -44,9 +48,12 @@ const PAGES = {
   "/pdfish": `<title>Print me</title><h1>Printable</h1><p>selectable text`,
   "/bankframe": `<title>Shop</title><p>Checkout<iframe src="https://www.paypal.com/frame" width=400 height=200></iframe>`,
 };
+// Real Safari has no switch to accept any certificate: this one names the made-up sites, and the test machine trusts it.
+const SITES = ["shop.example", "other.example", "busy.example", "example.com", "www.paypal.com", "paypal.com", "www.linkedin.com", "google.com", "mybank.com", "coinbase.com", "binance.com"];
 export async function sites() {
   const dir = fs.mkdtempSync(path.join(process.env.LAB_TMP || os.tmpdir(), "cert-"));
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", dir + "/k", "-out", dir + "/c", "-days", "2", "-subj", "/CN=lab"], { stdio: "ignore" });
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", dir + "/k", "-out", dir + "/c", "-days", "2", "-subj", "/CN=lab", ...(SAF ? ["-addext", "subjectAltName=" + SITES.map((s) => "DNS:" + s).join(), "-addext", "extendedKeyUsage=serverAuth"] : [])], { stdio: "ignore" });
+  if (SAF) fs.copyFileSync(dir + "/c", path.join(os.tmpdir(), "pilot-lab-cert.pem"));
   const hits = [];
   const h = (req, res) => {
     const u = new URL(req.url, "http://x"); hits.push(`${req.headers.host}${req.url}`);
@@ -79,7 +86,8 @@ export function newHome() {
 // Stands in for Claude Code: writes down what the installer asks it to do.
 export function fakeClaude(home) {
   fs.mkdirSync(path.join(home, "bin"), { recursive: true });
-  if (WIN) fs.writeFileSync(path.join(home, "bin", "claude.cmd"), `@echo off\r\necho %*>> "${home}\\claude.log"\r\n`);
+  // %~dp0 = the folder this file is in: a folder name written into the file itself would be read in the console's old alphabet
+  if (WIN) fs.writeFileSync(path.join(home, "bin", "claude.cmd"), `@echo off\r\necho %*>> "%~dp0..\\claude.log"\r\n`);
   else fs.writeFileSync(home + "/bin/claude", `#!/bin/bash\necho "$*" >> "${home}/claude.log"\n`, { mode: 0o755 });
 }
 export const envFor = (home, extra = {}) => {
@@ -94,11 +102,12 @@ export const addressOf = (home, id) => (WIN ? fs.readFileSync(path.join(runDir(h
 export const ids = (home) => { try { return fs.readdirSync(runDir(home)).filter((f) => /\.(sock|pipe)$/.test(f)).map((f) => f.slice(0, -5)); } catch { return []; } };
 // The helper manifest the installer made, wherever this system keeps it.
 export function manifestOf(home, id = BROWSER) {
-  if (WIN) { const out = execFileSync("reg.exe", ["query", `HKCU\\Software\\${BROWSERS[id].reg}\\NativeMessagingHosts\\com.pilot.bridge`, "/ve"]).toString(); return out.match(/REG_SZ\s+(.+?)\r?\n/)[1]; }
+  if (WIN) { return execFileSync("powershell.exe", ["-NoProfile", "-Command", `[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-Item 'HKCU:\\Software\\${BROWSERS[id].reg}\\NativeMessagingHosts\\com.pilot.bridge').GetValue('')`]).toString().trim(); }
   if (BROWSERS[id].firefox) return path.join(home, MAC ? "Library/Application Support/Mozilla/NativeMessagingHosts" : ".mozilla/native-messaging-hosts", "com.pilot.bridge.json");
   return path.join(home, MAC ? "Library/Application Support" : ".config", BROWSERS[id][MAC ? "mac" : "linux"], "NativeMessagingHosts/com.pilot.bridge.json");
 }
 export function install(home, args = []) {
+  const SRC = SAF ? safariCopy(home, SRC0) : SRC0;
   const p = WIN ? spawn("cmd.exe", ["/d", "/c", path.join(SRC, "install.cmd"), "--browser", BROWSER, ...args], { env: envFor(home) }) : spawn("bash", [path.join(SRC, "install.sh"), "--browser", BROWSER, ...args], { env: envFor(home) }); let out = "";
   p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (out += d));
   const done = new Promise((r) => p.on("close", (code) => r({ code, out }))); return { p, done, get out() { return out; }, kill() { if (WIN) { try { execFileSync("taskkill", ["/pid", String(p.pid), "/t", "/f"], { stdio: "ignore" }); } catch {} } else p.kill(); } };
@@ -111,6 +120,7 @@ export function linkManifest(home, dir) {
 }
 export async function chrome(home, st, { udd = "udd", headed = false, ext = true, args = [], prefs } = {}) {
   const dir = path.join(home, udd); fs.mkdirSync(dir, { recursive: true });
+  if (SAF) return safari({ home, st });
   if (FF) return firefox({ exe: EXE, home, env: envFor(home), dir, st, headed: headed || !!process.env.HEADED, ext });
   // Brave asks where to save every file; the install steps turn that off. (prefs: what a user could have set.)
   const p0 = path.join(dir, "Default", "Preferences"); if (!prefs && BROWSER === "brave") prefs = { download: { prompt_for_download: false } };
@@ -125,8 +135,14 @@ export async function chrome(home, st, { udd = "udd", headed = false, ext = true
   const v = await Promise.race([c.send("Browser.getVersion"), sleep(30000)]); if (!v) throw new Error("the browser did not start: " + err.slice(0, 800));
   if (ext) {
     // Developer mode on, like after the real install steps: without it Chrome switches the extension off on a reload
-    const { targetId } = await c.send("Target.createTarget", { url: "chrome://extensions" }); if (BROWSER === "vivaldi") await sleep(2500); /* it swaps the page once while loading */ const { sessionId } = await c.send("Target.attachToTarget", { targetId, flatten: true });
-    await until(async () => (await c.send("Runtime.evaluate", { expression: "typeof chrome.developerPrivate==='object' && chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true}).then(()=>true)", awaitPromise: true, returnByValue: true }, sessionId).catch(() => ({ result: {} }))).result?.value, BROWSER === "vivaldi" ? 25000 : 5000) || console.log("developer mode could not be switched on"); await c.send("Target.closeTarget", { targetId });
+    let on = false;
+    for (let k = 0; k < 6 && !on; k++) {
+      const { targetId } = await c.send("Target.createTarget", { url: "chrome://extensions" }); if (BROWSER === "vivaldi") await sleep(2000 + k * 1000); // it swaps the page while loading, and what was attached before that never answers
+      const { sessionId } = await c.send("Target.attachToTarget", { targetId, flatten: true });
+      const set = () => c.send("Runtime.evaluate", { expression: "typeof chrome.developerPrivate==='object' && chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true}).then(()=>true)", awaitPromise: true, returnByValue: true }, sessionId).then((r) => r.result?.value, () => false);
+      on = await Promise.race([until(set, 4000), sleep(5000)]); await c.send("Target.closeTarget", { targetId });
+    }
+    if (!on) console.log("developer mode could not be switched on");
     // What the "Load unpacked" button does. Kept by the browser when it restarts with the same folder.
     const r = await c.send("Extensions.loadUnpacked", { path: path.join(home, "Pilot", "extension") }); if (r.id !== EXT_ID) throw new Error("wrong extension id " + r.id);
   }
@@ -167,7 +183,7 @@ export async function test(name, fn, ms = 60000) {
 export const ok = (c, m = "check failed") => { if (!c) throw new Error(m); };
 export const fails = async (p, re) => { try { const v = await p; throw Object.assign(new Error("expected a refusal, got " + JSON.stringify(v).slice(0, 200)), { mine: 1 }); } catch (e) { if (e.mine || !re.test(e.message)) throw e; return e.message.slice(0, 90); } };
 export async function lab(opts = {}) {
-  const st = await sites(), home = newHome(), inst = install(home); if (!(await until(() => /Waiting for/.test(inst.out), 20000))) throw new Error("installer: " + inst.out);
+  const st = await sites(); if (SAF) await safariNet(st, SITES); const home = newHome(), inst = install(home); if (!(await until(() => /Waiting for/.test(inst.out), 20000))) throw new Error("installer: " + inst.out);
   const c = await chrome(home, st, opts); const id = await sockId(home); const res = await Promise.race([inst.done, sleep(15000).then(() => ({ code: "timeout", out: inst.out }))]);
   if (!id) { let log = ""; try { log = fs.readFileSync(path.join(runDir(home), "host.log"), "utf8"); } catch {} throw new Error("extension did not connect. " + c.err.slice(-600) + "\nhelper log: " + log); }
   console.log(`${c.version} (${BROWSER}) on ${process.platform}, connected as ${id}, installer ended with ${res.code}`);

@@ -1,5 +1,5 @@
 // Things that go wrong: every one must end in a clear answer, and the next call must work.
-import { addressOf, killHelper, FF, lab, test, ok, fails, sleep, until, mcp, sockId } from "./lab.mjs"; import fs from "node:fs"; import net from "node:net";
+import { addressOf, killHelper, LITE as FF, lab, test, ok, fails, sleep, until, mcp, sockId } from "./lab.mjs"; import fs from "node:fs"; import net from "node:net";
 const L = await lab(), { m, home, c, id } = L, B = "https://shop.example"; const tab = (await m.call("tabs_create", { url: B + "/app" })).tabId; const T = (o = {}) => ({ tabId: tab, ...o });
 const js = (t) => m.call("javascript_tool", T({ text: t })); const act = (action, o = {}) => m.call("computer", T({ action, ...o })); const alive = async () => { ok((await js("1+1")) == 2); };
 const timed = async (p) => { const t = Date.now(); let r; try { r = "ok " + JSON.stringify(await p).slice(0, 220); } catch (e) { r = "error: " + e.message.slice(0, 160); } return `${Date.now() - t} ms, ${r}`; };
@@ -8,7 +8,7 @@ for (const t of (await m.call("tabs_context")).tabs) if (t.tabId !== tab) await 
 await test("very long text (1.5 MB)", async () => { await js("ta.focus();1"); const r = await timed(act("type", { text: "x".repeat(1.5e6) })); await until(() => alive().then(() => 1, () => 0), 30000); return r; });
 await test("alive after it", alive);
 const LONG = process.env.CI ? 1e4 : 4e4; // the test machines are slow
-await test(`long text, ${LONG * 5} letters`, async () => { await js("ta.value='';ta.focus();1"); await act("type", { text: "كلمة ".repeat(LONG) }); ok((await js("ta.value.length")) == LONG * 5); });
+await test(`long text, ${LONG * 5} letters`, async () => { await js("ta.value='';ta.focus();1"); await act("type", { text: "كلمة ".repeat(LONG) }); ok((await js("ta.value.length")) == LONG * 5); }, 240000);
 await test("big page answer (3.8 MB Arabic)", async () => { const t = (await m.call("tabs_create", { url: B + "/big" })).tabId; const r = String(await m.call("get_page_text", { tabId: t, max_chars: 2e6 })); ok(!r.includes("\ufffd")); await m.call("tabs_close", { tabId: t }); return r.length + " chars"; });
 await test("frozen page: other tabs keep working", async () => { const t = (await m.call("tabs_create", { url: "https://busy.example/loop" })).tabId; const p = timed(m.call("computer", { tabId: t, action: "left_click", ref: String(await m.call("find", { tabId: t, query: "freeze button" })).match(/ref_\d+/)[0] })); await sleep(300); const s = Date.now(); await alive(); const d = Date.now() - s; ok(d < 1500, "other tab waited " + d); const r = await p; await m.call("tabs_close", { tabId: t }); return `other tab ${d} ms; frozen: ${r}`; });
 await test("page that never answers", async () => { const t = (await m.call("tabs_create", {})).tabId; const r = await timed(m.call("navigate", { tabId: t, url: B + "/hang" })); await m.call("tabs_close", { tabId: t }); return r; });
