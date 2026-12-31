@@ -779,6 +779,7 @@ chrome.debugger.onEvent.addListener(({ tabId }, method, p) => {
     s.dialog = { type: p.type, message: p.message, defaultPrompt: p.defaultPrompt };
     for (const f of s.dialogWaiters || []) f();
   } else if (method === "Page.javascriptDialogClosed") {
+    (self.__dl = self.__dl || []).push(Date.now() + " closed " + JSON.stringify(p));
     s.dialog = null;
   }
   // wake anything waiting for the page to start/finish loading (see waitNav)
@@ -2595,7 +2596,9 @@ const commands = {
     }
     if (!s.dialog) return { text: "no dialog is open" };
     const d = s.dialog;
+    (self.__dl = self.__dl || []).push(Date.now() + " answer " + accept + " " + promptText);
     await cdp(tabId, "Page.handleJavaScriptDialog", { accept: !!accept, promptText });
+    self.__dl.push(Date.now() + " answered");
     s.dialog = null;
     return { handled: d, accepted: !!accept };
   },

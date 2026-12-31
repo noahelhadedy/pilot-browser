@@ -1,0 +1,16 @@
+name: probe
+on: { push: { branches: ["probe/**"] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    name: vivaldi mac ${{ matrix.n }}
+    runs-on: macos-latest
+    timeout-minutes: 15
+    strategy: { fail-fast: false, matrix: { n: [1, 2] } }
+    env: { PILOT_BROWSER: vivaldi, RUN: "tools dialogs tools dialogs" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - { shell: bash, run: bash tests/get-browser.sh vivaldi }
+      - { shell: bash, run: bash tests/run-all.sh }
