@@ -10,7 +10,7 @@ concurrency:
   group: test-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  chromium:
+  browsers:
     name: ${{ matrix.browser }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -22,6 +22,8 @@ jobs:
         exclude:
           - { os: windows-latest, browser: chromium }
           - { os: macos-latest, browser: chromium } # Homebrew no longer ships it
+        include:
+          - { os: macos-latest, browser: safari }
     env:
       PILOT_BROWSER: ${{ matrix.browser }}
     steps:
@@ -30,7 +32,7 @@ jobs:
         with: { node-version: 22 }
       - name: Get the browser
         shell: bash
-        run: bash tests/get-browser.sh "$PILOT_BROWSER"
+        run: if [ "$PILOT_BROWSER" = safari ]; then bash tests/safari-machine.sh; else bash tests/get-browser.sh "$PILOT_BROWSER"; fi
       - name: Run every suite
         shell: bash
         run: bash tests/run-all.sh
