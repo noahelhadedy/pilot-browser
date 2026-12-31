@@ -404,15 +404,22 @@ async function fitWindow(winId) {
   if (Math.abs(w.width - AGENT_WIN.width) > 40 || Math.abs(w.height - AGENT_WIN.height) > 40) {
     await chrome.windows.update(winId, { width: AGENT_WIN.width, height: AGENT_WIN.height }).catch(() => {});
     const w2 = await chrome.windows.get(winId);
-    if (w2.state !== "minimized" && !userIsUsing(winId)) await chrome.windows.update(winId, { state: "minimized" }).catch(() => {});
+    if (w2.state !== "minimized") await keepMinimized(winId);
   }
   const w3 = await chrome.windows.get(winId);
   return { before, after: { state: w3.state, width: w3.width, height: w3.height } };
 }
 
 // Keep Claude's window minimized (a new active tab or a resize can bring it back on some macOS versions).
-async function keepMinimized(winId) {
+let vivDown = null;
+async function keepMinimized(winId, now = false) {
   if (userIsUsing(winId)) return; // The user is signing in there: leave the window in front of them
+  if (vivaldi && !now) {
+    // see vivUp: down again once Claude has been quiet for a while
+    clearTimeout(vivDown);
+    vivDown = setTimeout(() => keepMinimized(winId, !inflight), 15000);
+    return;
+  }
   const w = await chrome.windows.get(winId).catch(() => null);
   if (w && w.state !== "minimized") await chrome.windows.update(winId, { state: "minimized" }).catch(() => {});
 }
@@ -448,7 +455,7 @@ async function drawn(tabId) {
   if (t) await chrome.windows.update(t.windowId, { state: "normal", focused: false }).catch(() => {});
   await ready(8000);
 }
-const newAgentTab = () => serialWin(newAgentTabNow);
+const newAgentTab = () => serialWin(() => vivTurn(newAgentTabNow));
 async function newAgentTabNow() {
   const win = await agentWindowId();
   if (win) {
@@ -603,7 +610,7 @@ async function agentTab(tabId) {
     if (await openedByClaude(t, win)) return t; // a sign-in popup from Claude's tab
     throw new Error(`tab ${tabId} is not in Claude's window. Use tabs_adopt to move it there first.`);
   }
-  if (!t.active) await chrome.tabs.update(tabId, { active: true }); // active inside Claude's window only; no focus
+  if (!t.active && !vivaldi) await chrome.tabs.update(tabId, { active: true }); // active inside Claude's window only; no focus
   return t;
 }
 
@@ -1466,36 +1473,42 @@ function input(tabId, method, params, ms) {
   const s = dbg.get(tabId);
   if (s && params.type !== "mouseMoved") s.used = true;
   if (s && s.dialog) return Promise.resolve({ dialog: true });
-  return untilDialog(tabId, vivaldi ? inVivaldi(tabId, method, params, ms) : cdp(tabId, method, params, ms));
+  return untilDialog(tabId, vivaldi && /^Input\./.test(method) ? inVivaldi(tabId, () => cdp(tabId, method, params, ms)) : cdp(tabId, method, params, ms));
 }
-// In Vivaldi all tabs of a window share one keyboard: what is typed can land in another tab that was clicked meanwhile (two
-// Claude sessions at once). So one action at a time, each in its own tab brought to the front of Claude's window first.
-// Input can also wait forever in a minimized window there: after a few seconds the window is shown without the focus.
+// In Vivaldi all tabs of a window share one keyboard, and it needs a moment to follow a change of tab: what is typed could land in
+// another tab that was used meanwhile (two Claude sessions at once). So one action at a time, each with its own tab in front.
 let vivTab = null;
+let vivAt = 0;
 let vivChain = Promise.resolve();
-function inVivaldi(tabId, method, params, ms) {
-  const act = async () => {
-    if (vivTab !== tabId) {
-      await chrome.tabs.update(tabId, { active: true });
-      await drawn(tabId);
-      vivTab = tabId;
-    }
-    let raised = null;
-    const late = setTimeout(async () => {
-      const t = await chrome.tabs.get(tabId).catch(() => null);
-      if (t) await chrome.windows.update((raised = t.windowId), { state: "normal", focused: false }).catch(() => {});
-    }, 2500);
-    try {
-      return await cdp(tabId, method, params, ms);
-    } finally {
-      clearTimeout(late);
-      if (raised) await keepMinimized(raised);
-    }
-  };
-  const p = vivChain.then(act);
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  vivTab = tabId;
+  vivAt = Date.now();
+});
+function vivTurn(fn) {
+  if (!vivaldi) return fn();
+  const p = vivChain.then(fn);
   // A click that opens a dialog is only answered once the dialog is: don't hold up the other tabs for it.
-  vivChain = Promise.race([p.then(() => {}, () => {}), vivChain.then(() => wait(8000))]);
+  vivChain = Promise.race([p.then(() => {}, () => {}), vivChain.then(() => sleep(8000))]);
   return p;
+}
+const inVivaldi = (tabId, fn) => vivTurn(async () => {
+  const t = await chrome.tabs.get(tabId);
+  await vivUp(t.windowId);
+  if (!t.active) {
+    await chrome.tabs.update(tabId, { active: true });
+    vivAt = Date.now();
+  }
+  if (vivTab === tabId || !t.active) await sleep(Math.max(0, vivAt + 300 - Date.now()));
+  return fn();
+});
+// Vivaldi stops drawing a minimized window, and clicks then take seconds: there Claude's window stays open while it works.
+async function vivUp(winId) {
+  const w = await chrome.windows.get(winId).catch(() => null);
+  if (w && w.state === "minimized") {
+    await chrome.windows.update(winId, { state: "normal", focused: false }).catch(() => {});
+    await sleep(300);
+  }
+  keepMinimized(winId);
 }
 function untilDialog(tabId, p) {
   const s = dbg.get(tabId);
@@ -1604,16 +1617,17 @@ async function pressCombo(tabId, combo) {
 const images = new Map();
 let imageSeq = 0;
 
-// A page in a minimized window may draw nothing by itself (Vivaldi, and any browser off macOS), and a picture then waits
-// forever for the next frame.
+// Off macOS a page in a minimized window may draw nothing by itself, and a picture then waits forever for the next frame.
 // Asking again makes most browsers draw one. Opera on Windows also has to be told the page is active; when even that
 // doesn't help, the window comes up for a moment without taking the focus.
 async function shot(tabId, params, ms) {
+  if (IS_MAC && !vivaldi) return cdp(tabId, "Page.captureScreenshot", params, ms);
   if (chrome.debugger.CANNOT) return cdp(tabId, "Page.captureScreenshot", params, ms);
+  if (vivaldi) return inVivaldi(tabId, () => cdp(tabId, "Page.captureScreenshot", params, ms));
   const t0 = Date.now(), asked = [];
   let raised = null;
   try {
-    for (let wait = IS_MAC ? 3000 : 500, i = 0; ; wait = Math.min(2000, wait * 2), i++) {
+    for (let wait = 500, i = 0; ; wait = Math.min(2000, wait * 2), i++) {
       asked.push(cdp(tabId, "Page.captureScreenshot", params, Math.max(1000, t0 + ms - Date.now())));
       asked.at(-1).catch(() => {});
       const r = await Promise.race([...asked, new Promise((res) => setTimeout(res, wait))]);
@@ -1730,7 +1744,7 @@ async function doneSigningIn(tabId, r, t) {
   signins.delete(tabId);
   if (chrome.notifications) chrome.notifications.clear(`signin:${tabId}`);
   const win = (t && t.windowId) || r.shownWin;
-  if (win) await keepMinimized(win);
+  if (win) await keepMinimized(win, true);
 }
 
 // ---------------- GIF recording ----------------
@@ -2049,7 +2063,7 @@ const commands = {
           }
         });
       claimed.delete(tabId);
-      await chrome.tabs.remove(tabId);
+      await vivTurn(() => chrome.tabs.remove(tabId));
     } finally {
       closing.delete(tabId);
     }
