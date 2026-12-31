@@ -3,14 +3,14 @@ on: { push: { branches: ["probe/**"] } }
 permissions: { contents: read }
 jobs:
   probe:
-    name: firefox ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.v.b }} ${{ matrix.v.os }}
+    runs-on: ${{ matrix.v.os }}
     timeout-minutes: 15
-    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, ubuntu-24.04, windows-latest, macos-latest] } }
-    env: { PILOT_BROWSER: firefox, RUN: "parallel parallel" }
+    strategy: { fail-fast: false, matrix: { v: [{ b: opera, os: macos-latest, r: "pdf faults pdf" }, { b: brave, os: macos-latest, r: "pdf faults pdf" }] } }
+    env: { PILOT_BROWSER: "${{ matrix.v.b }}", RUN: "${{ matrix.v.r }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - { shell: bash, run: bash tests/get-browser.sh firefox }
+      - { shell: bash, run: bash tests/get-browser.sh "$PILOT_BROWSER" }
       - { shell: bash, run: bash tests/run-all.sh }
