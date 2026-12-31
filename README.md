@@ -69,7 +69,7 @@ If the browser is closed, Pilot opens it in the background when Claude needs it.
 
 ## What works where
 
-Every push runs Pilot's tests in the real browsers, on real macOS, Windows and Linux machines. A tick means all the tests for that browser passed there.
+Every push runs Pilot's tests in the real browsers, on real macOS, Windows and Linux machines. A tick means all the tests for that browser passed there. On Linux they run on X11 desktops. Wayland is not tested yet.
 
 | | macOS | Windows | Linux |
 |---|---|---|---|
@@ -86,7 +86,7 @@ Other browsers built on Chrome, like Arc, should work: run the installer with `-
 
 **The window.** On macOS Claude's window stays minimized. On Windows and Linux it can come up for a moment when Claude clicks or takes a screenshot, and on Linux it may take the keyboard while it does.
 
-**Vivaldi** doesn't draw a minimized window, so there Claude's window stays open while it works and goes down about 15 seconds after the last action. On a Mac it can come to the front when Claude starts. Once, in our tests on Linux, it stopped drawing for a few minutes and screenshots failed. We could not make it happen again in over 1,000 tries.
+**Vivaldi** doesn't draw a minimized window, so there Claude's window stays open while it works and goes down about 15 seconds after the last action. On a Mac it can come to the front when Claude starts.
 
 ### Firefox and Safari
 
