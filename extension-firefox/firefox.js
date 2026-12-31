@@ -200,6 +200,7 @@ var chrome = (() => {
     // A page waits for the answer to alert/confirm/prompt. Pilot holds a request of its own open until Claude answers;
     // it never leaves the computer.
     const ask = (type, message, def) => { try { const x = new XMLHttpRequest(); x.open("GET", `${location.origin}${dialogUrl}?${encodeURIComponent(JSON.stringify({ type, message: String(message ?? ""), def }))}`, false); x.send(); return JSON.parse(x.responseText); } catch { return { ok: false }; } };
+    for (const t of ["mousedown", "keydown", "input"]) addEventListener(t, () => { window[Symbol.for("pilot-used")] = true; }, true); // see D.unsaved
     const open0 = window.open;
     // Firefox blocks popups after a click that wasn't made by hand: Pilot then opens the page in a tab of Claude's window.
     window.open = function (u, ...a) { const w = open0.call(this, u, ...a); if (!w && u) try { send({ open: new URL(u, document.baseURI).href }); } catch {} return w; };
@@ -282,9 +283,19 @@ var chrome = (() => {
 
   D.attach = async ({ tabId }) => { if (attached.has(tabId)) return; attached.set(tabId, { events: "p" + Math.random().toString(36).slice(2) }); await hook(tabId); };
   D.detach = async ({ tabId }) => { const s = attached.get(tabId); if (s && s.answer) s.answer({ ok: false }); attached.delete(tabId); };
-  // Would the page ask "Leave site?" (unsaved input)?
-  // Like the browser, only when something was clicked or typed there since it loaded.
-  D.unsaved = async (tabId) => !!(attached.get(tabId) || {}).used && run(tabId, () => { const e = document.createEvent("BeforeUnloadEvent"); e.initEvent("beforeunload", false, true); return !window.dispatchEvent(e) || !!e.returnValue; }, [], { world: "MAIN" }).catch(() => false);
+  // Would the page ask "Leave site?" (unsaved input)? Like the browser, only when something was clicked or typed there since it loaded.
+  // The page itself remembers that (hookPage), so it still counts after Pilot was idle, and when the user did the typing.
+  D.unsaved = async (tabId) => {
+    const used = !!(attached.get(tabId) || {}).used;
+    const ask = (used) => { if (!used && !window[Symbol.for("pilot-used")]) return false; const e = document.createEvent("BeforeUnloadEvent"); e.initEvent("beforeunload", false, true); return !window.dispatchEvent(e) || !!e.returnValue; };
+    for (let i = 0; ; i++) {
+      try { return await run(tabId, ask, [used], { world: "MAIN" }); } catch (e) {
+        if (i < 3) { await sleep(150); continue; }
+        if (!used) return false; // nothing was done there: an error page, or a page closed to scripts
+        throw new Error(`Pilot could not check whether this page has unsaved input (${e.message}), so Claude stayed on it. Call navigate again with force: true only if nothing there can be lost or the user agreed to lose it.`);
+      }
+    }
+  };
   // The frame that has the keyboard focus (iframes inside iframes too).
   D.focusedFrame = async (tabId) => { let f = 0; for (let i = 0; i < 6; i++) { const n = await run(tabId, focusHere, [], { frameId: f }); if (!n || n < 0) break; f = n; } return f; };
   const inFrame = async (tabId, x, y) => { let f = 0; for (let i = 0, late = 0; i < 6; i++) { const r = await run(tabId, atPoint, [x, y], { frameId: f }); if (r.early) { if (++late > 10) break; await sleep(50); i--; continue; } if (r.here || !(r.frameId > 0)) break; f = r.frameId; x = r.x; y = r.y; } return { frameId: f, x, y }; };

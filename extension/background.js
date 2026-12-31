@@ -1499,13 +1499,15 @@ function dontAsk(tabId) {
 }
 // Would the page (or a frame in it) ask "Leave site?"? Like the browser: only when something was clicked or typed there.
 async function unsaved(tabId) {
-  if (!(dbg.get(tabId) || {}).used) return false;
-  const ask = () => {
+  const used = !!(dbg.get(tabId) || {}).used;
+  // The page remembers it too, after Pilot was idle or when the user did the typing.
+  const ask = (used) => {
+    if (!used && !(navigator.userActivation || {}).hasBeenActive) return false;
     const e = document.createEvent("BeforeUnloadEvent");
     e.initEvent("beforeunload", false, true);
     return !window.dispatchEvent(e) || !!e.returnValue;
   };
-  const run = (target) => chrome.scripting.executeScript({ target, func: ask, world: "MAIN", injectImmediately: true });
+  const run = (target) => chrome.scripting.executeScript({ target, func: ask, args: [used], world: "MAIN", injectImmediately: true });
   // One frame that goes away meanwhile fails the call for all of them: then ask the page alone.
   const r = await Promise.race([run({ tabId, allFrames: true }).catch(() => run({ tabId })).catch(() => []), sleep(3000).then(() => [])]); // a frozen page never answers
   return r.some((x) => x.result);
