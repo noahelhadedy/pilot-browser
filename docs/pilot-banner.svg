@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-labelledby="title desc">
+  <title id="title">Pilot — Claude Code in your real browser</title>
+  <desc id="desc">Pilot lets Claude Code open pages, read, click, type and take screenshots in a minimized browser window while your own tabs stay where they are.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1220"/>
+      <stop offset="0.55" stop-color="#0F1B2E"/>
+      <stop offset="1" stop-color="#121A2B"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F29A77"/>
+      <stop offset="1" stop-color="#D97757"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1D3557" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#12233A"/>
+    </linearGradient>
+    <radialGradient id="glowOrange" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#D97757" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#D97757" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowBlue" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#FFFFFF" stroke-opacity="0.035" stroke-width="1"/>
+    </pattern>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#020617" flood-opacity="0.55"/>
+    </filter>
+    <clipPath id="winClip">
+      <rect x="742" y="54" width="398" height="232" rx="16"/>
+    </clipPath>
+  </defs>
+
+  <rect width="1200" height="340" rx="28" fill="url(#bg)"/>
+  <rect width="1200" height="340" rx="28" fill="url(#grid)"/>
+  <circle cx="1010" cy="14" r="250" fill="url(#glowOrange)"/>
+  <circle cx="760" cy="330" r="230" fill="url(#glowBlue)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="338.5" rx="27.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1.5"/>
+
+  <!-- Brand -->
+  <rect x="64" y="50" width="62" height="62" rx="17" fill="url(#accent)"/>
+  <path d="M79 81 L114 65 L103 98 L94 85 Z" fill="#FFFFFF"/>
+  <path d="M94 85 L114 65" stroke="#FFE4D8" stroke-width="2" stroke-linecap="round"/>
+  <text x="142" y="96" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="46" font-weight="800" fill="#F8FAFC" letter-spacing="-0.5">Pilot</text>
+
+  <!-- Copy -->
+  <text x="64" y="160" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="27" font-weight="700" fill="#F8FAFC">Claude Code, in your real browser.</text>
+  <text x="64" y="194" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="16" fill="#B6C2D4">Pilot opens pages, reads, clicks, types and takes screenshots</text>
+  <text x="64" y="218" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="16" fill="#B6C2D4">in its own minimized window, so your tabs stay where they are.</text>
+
+  <!-- Platform pills -->
+  <g font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="13" font-weight="600">
+    <rect x="64" y="246" width="108" height="32" rx="16" fill="#13233B" stroke="#2A4160"/>
+    <circle cx="82" cy="262" r="5" fill="#34D399"/>
+    <text x="94" y="266.5" fill="#E2E8F0">Windows</text>
+
+    <rect x="182" y="246" width="96" height="32" rx="16" fill="#13233B" stroke="#2A4160"/>
+    <circle cx="200" cy="262" r="5" fill="#FBBF24"/>
+    <text x="212" y="266.5" fill="#E2E8F0">macOS</text>
+
+    <rect x="288" y="246" width="86" height="32" rx="16" fill="#13233B" stroke="#2A4160"/>
+    <circle cx="306" cy="262" r="5" fill="#38BDF8"/>
+    <text x="318" y="266.5" fill="#E2E8F0">Linux</text>
+  </g>
+  <text x="394" y="266.5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="12.5" fill="#8FA3BF">Chrome · Edge · Brave · Vivaldi · Opera · Firefox</text>
+  <text x="64" y="310" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="12.5" fill="#7F93B0">No account. No Pilot server. No dependencies to install.</text>
+
+  <!-- Browser window mockup -->
+  <g filter="url(#shadow)">
+    <rect x="742" y="54" width="398" height="232" rx="16" fill="#0D1728" stroke="#2C4262" stroke-width="1.5"/>
+  </g>
+  <g clip-path="url(#winClip)">
+    <circle cx="766" cy="77" r="5" fill="#F87171"/>
+    <circle cx="784" cy="77" r="5" fill="#FBBF24"/>
+    <circle cx="802" cy="77" r="5" fill="#34D399"/>
+    <rect x="822" y="66" width="240" height="22" rx="11" fill="#152640"/>
+    <circle cx="838" cy="77" r="3.5" fill="#34D399"/>
+    <text x="848" y="81" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="11.5" fill="#9FB0C8">shop.example/orders</text>
+    <line x1="742" y1="98" x2="1140" y2="98" stroke="#22344E"/>
+
+    <!-- sidebar -->
+    <rect x="758" y="112" width="72" height="160" rx="10" fill="#101E33"/>
+    <rect x="770" y="128" width="46" height="7" rx="3.5" fill="#D97757"/>
+    <rect x="770" y="146" width="36" height="6" rx="3" fill="#334B6B"/>
+    <rect x="770" y="162" width="44" height="6" rx="3" fill="#334B6B"/>
+    <rect x="770" y="178" width="30" height="6" rx="3" fill="#334B6B"/>
+    <rect x="770" y="194" width="40" height="6" rx="3" fill="#334B6B"/>
+    <rect x="770" y="238" width="34" height="6" rx="3" fill="#22344E"/>
+
+    <!-- page -->
+    <rect x="848" y="116" width="176" height="12" rx="6" fill="#E2E8F0" fill-opacity="0.88"/>
+    <rect x="848" y="138" width="112" height="7" rx="3.5" fill="#475569"/>
+
+    <rect x="848" y="160" width="78" height="86" rx="10" fill="#12243D" stroke="#263E5C"/>
+    <rect x="856" y="168" width="62" height="36" rx="6" fill="url(#card)"/>
+    <rect x="856" y="213" width="46" height="6" rx="3" fill="#64748B"/>
+    <rect x="856" y="226" width="26" height="6" rx="3" fill="#D97757"/>
+
+    <rect x="938" y="160" width="78" height="86" rx="10" fill="#132844" stroke="#3B587B"/>
+    <rect x="946" y="168" width="62" height="36" rx="6" fill="#1E3A5F"/>
+    <rect x="946" y="213" width="52" height="6" rx="3" fill="#94A3B8"/>
+    <rect x="946" y="226" width="30" height="6" rx="3" fill="#F29A77"/>
+
+    <rect x="1028" y="160" width="78" height="86" rx="10" fill="#12243D" stroke="#263E5C"/>
+    <rect x="1036" y="168" width="62" height="36" rx="6" fill="url(#card)"/>
+    <rect x="1036" y="213" width="42" height="6" rx="3" fill="#64748B"/>
+    <rect x="1036" y="226" width="24" height="6" rx="3" fill="#D97757"/>
+
+    <!-- click target -->
+    <circle cx="977" cy="190" r="15" fill="#F59E0B" fill-opacity="0.14" stroke="#F59E0B" stroke-width="2"/>
+    <circle cx="977" cy="190" r="4" fill="#F59E0B"/>
+    <path d="M980 193 L980 211 L985 206 L989 214 L993 212 L989 204.5 L996 204.5 Z" fill="#FFFFFF" stroke="#0B1220" stroke-width="1.2" stroke-linejoin="round"/>
+
+    <!-- minimizing badge -->
+    <rect x="966" y="252" width="156" height="30" rx="15" fill="#0F241E" stroke="#2F6F5A"/>
+    <circle cx="984" cy="267" r="4" fill="#34D399"/>
+    <text x="995" y="271" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#A7F3D0">window stays minimized</text>
+  </g>
+
+  <!-- Claude chip -->
+  <rect x="716" y="34" width="178" height="38" rx="19" fill="#1D1512" stroke="#D97757" stroke-opacity="0.65" stroke-width="1.5"/>
+  <circle cx="738" cy="53" r="8" fill="#D97757" fill-opacity="0.22"/>
+  <circle cx="738" cy="53" r="4" fill="#F29A77"/>
+  <text x="754" y="57.5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#FBE9E1">Claude is working</text>
+</svg>
