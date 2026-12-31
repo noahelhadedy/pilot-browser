@@ -72,6 +72,7 @@ export function newHome() {
   // short path: a Unix socket path can hold 104 bytes at most
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(WIN ? os.tmpdir() : MAC ? "/private/tmp" : "/tmp", "plab-")));
   for (const d of ["Downloads", "Documents", "bin"]) fs.mkdirSync(path.join(home, d));
+  if (FF && process.platform === "linux") fs.mkdirSync(home + "/.config/mozilla/firefox", { recursive: true }); // where new versions live
   fakeClaude(home);
   return home;
 }
@@ -82,7 +83,8 @@ export function fakeClaude(home) {
   else fs.writeFileSync(home + "/bin/claude", `#!/bin/bash\necho "$*" >> "${home}/claude.log"\n`, { mode: 0o755 });
 }
 export const envFor = (home, extra = {}) => {
-  const env = { ...process.env, HOME: home, ...(WIN ? { USERPROFILE: home, LOCALAPPDATA: path.join(home, "AppData", "Local"), APPDATA: path.join(home, "AppData", "Roaming") } : {}) };
+  if (WIN) for (const d of ["Local", "Roaming"]) fs.mkdirSync(path.join(home, "AppData", d), { recursive: true }); // Chrome needs them to know its own folders
+  const env = { ...process.env, HOME: home, ...(MAC ? { CFFIXED_USER_HOME: home } : {}), ...(WIN ? { USERPROFILE: home, LOCALAPPDATA: path.join(home, "AppData", "Local"), APPDATA: path.join(home, "AppData", "Roaming") } : {}) };
   delete env.XDG_CONFIG_HOME;
   const k = Object.keys(env).find((x) => x.toUpperCase() === "PATH"); env[k] = path.join(home, "bin") + path.delimiter + env[k];
   return { ...env, ...extra };
@@ -107,29 +109,33 @@ export function linkManifest(home, dir) {
   fs.mkdirSync(dir + "/NativeMessagingHosts", { recursive: true }); const m = manifestOf(home);
   if (fs.existsSync(m)) fs.copyFileSync(m, dir + "/NativeMessagingHosts/com.pilot.bridge.json");
 }
-export async function chrome(home, st, { udd = "udd", headed = false, ext = true, args = [] } = {}) {
+export async function chrome(home, st, { udd = "udd", headed = false, ext = true, args = [], prefs } = {}) {
   const dir = path.join(home, udd); fs.mkdirSync(dir, { recursive: true });
   if (FF) return firefox({ exe: EXE, home, env: envFor(home), dir, st, headed: headed || !!process.env.HEADED, ext });
+  // Brave asks where to save every file; the install steps turn that off. (prefs: what a user could have set.)
+  const p0 = path.join(dir, "Default", "Preferences"); if (!prefs && BROWSER === "brave") prefs = { download: { prompt_for_download: false } };
+  if (!prefs && BROWSER === "vivaldi") prefs = { vivaldi: { downloads: { start_automatically: true }, startup: { has_seen_feature: 99 } }, extensions: { ui: { developer_mode: true } } };
+  if (prefs && !fs.existsSync(p0)) { fs.mkdirSync(path.dirname(p0), { recursive: true }); fs.writeFileSync(p0, JSON.stringify(prefs)); }
   linkManifest(home, dir);
-  const args0 = [`--user-data-dir=${dir}`, "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", ...(headed || process.env.HEADED ? [] : ["--headless=new"]), ...(WIN ? ["--do-not-de-elevate"] : []), "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "--ignore-certificate-errors", "--window-size=1440,900",
-    ...(process.platform === "linux" ? ["--no-sandbox"] : []), "--disable-features=DisableLoadExtensionCommandLineSwitch,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable", `--host-resolver-rules=MAP *:443 127.0.0.1:${st.https}, MAP *:80 127.0.0.1:${st.http}, EXCLUDE localhost, EXCLUDE 127.0.0.1`, ...args, "about:blank"];
+  const args0 = [`--user-data-dir=${dir}`, "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", ...((headed && !process.env.HEADLESS) || process.env.HEADED ? [] : ["--headless=new"]), ...(WIN ? ["--do-not-de-elevate"] : []), "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "--ignore-certificate-errors", "--window-size=1440,900",
+    ...(process.platform === "linux" ? ["--no-sandbox"] : []), "--disable-features=DisableLoadExtensionCommandLineSwitch,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable", `--host-resolver-rules=MAP *:443 127.0.0.1:${st.https}, MAP *:80 127.0.0.1:${st.http}, EXCLUDE localhost, EXCLUDE 127.0.0.1`, ...args.map((a) => a.replace("PILOT", path.join(home, "Pilot", "extension"))), "about:blank"];
   let err = ""; const p = spawn(EXE, args0, { env: envFor(home), stdio: ["pipe", "ignore", "pipe", "pipe", "pipe"] });
   p.stderr.on("data", (d) => (err += d)); p.on("error", (e) => (err += e));
   const c = cdp(p.stdio[3], p.stdio[4]);
   const v = await Promise.race([c.send("Browser.getVersion"), sleep(30000)]); if (!v) throw new Error("the browser did not start: " + err.slice(0, 800));
   if (ext) {
     // Developer mode on, like after the real install steps: without it Chrome switches the extension off on a reload
-    const { targetId } = await c.send("Target.createTarget", { url: "chrome://extensions" }); const { sessionId } = await c.send("Target.attachToTarget", { targetId, flatten: true });
-    await until(async () => (await c.send("Runtime.evaluate", { expression: "typeof chrome.developerPrivate==='object' && chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true}).then(()=>true)", awaitPromise: true, returnByValue: true }, sessionId).catch(() => ({ result: {} }))).result?.value, 5000); await c.send("Target.closeTarget", { targetId });
+    const { targetId } = await c.send("Target.createTarget", { url: "chrome://extensions" }); if (BROWSER === "vivaldi") await sleep(2500); /* it swaps the page once while loading */ const { sessionId } = await c.send("Target.attachToTarget", { targetId, flatten: true });
+    await until(async () => (await c.send("Runtime.evaluate", { expression: "typeof chrome.developerPrivate==='object' && chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true}).then(()=>true)", awaitPromise: true, returnByValue: true }, sessionId).catch(() => ({ result: {} }))).result?.value, BROWSER === "vivaldi" ? 25000 : 5000) || console.log("developer mode could not be switched on"); await c.send("Target.closeTarget", { targetId });
     // What the "Load unpacked" button does. Kept by the browser when it restarts with the same folder.
     const r = await c.send("Extensions.loadUnpacked", { path: path.join(home, "Pilot", "extension") }); if (r.id !== EXT_ID) throw new Error("wrong extension id " + r.id);
   }
-  return { p, dir, version: v.product, cdp: c, openUserTab: (url) => c.send("Target.createTarget", { url, newWindow: true }), get err() { return err; }, async kill() { p.kill(); await new Promise((r) => (p.exitCode !== null || p.signalCode ? r() : p.on("close", r))); await sleep(WIN ? 800 : 0); } };
+  return { p, dir, version: v.product, cdp: c, openUserTab: (url) => c.send("Target.createTarget", { url, newWindow: true }), get err() { return err; }, async kill() { const gone = new Promise((r) => (p.exitCode !== null || p.signalCode ? r() : p.on("close", r))); c.send("Browser.close").catch(() => {}); await Promise.race([gone, sleep(5000)]); p.kill(); await Promise.race([gone, sleep(5000)]); await sleep(WIN ? 800 : 0); } };
 }
 export function cdp(out, inp) {
   let n = 0, buf = Buffer.alloc(0); const w = new Map(); out.on("error", () => {}); inp.on("error", () => {});
   inp.on("data", (d) => { buf = Buffer.concat([buf, d]); let i; while ((i = buf.indexOf(0)) >= 0) { const m = JSON.parse(buf.subarray(0, i).toString()); buf = buf.subarray(i + 1); const f = w.get(m.id); if (f) { w.delete(m.id); m.error ? f[1](new Error(m.error.message)) : f[0](m.result); } } });
-  const send = (method, params = {}, sessionId) => new Promise((r, j) => { w.set(++n, [r, j]); out.write(JSON.stringify({ id: n, method, params, sessionId }) + "\0"); });
+  const send = (method, params = {}, sessionId) => new Promise((r, j) => { w.set(++n, [r, j]); setTimeout(() => j(new Error("the browser did not answer " + method)), 40000).unref(); out.write(JSON.stringify({ id: n, method, params, sessionId }) + "\0"); });
   // run code inside the extension's own worker
   const worker = async (expr) => { const t = (await send("Target.getTargets")).targetInfos.find((x) => x.type === "service_worker" && x.url.includes(EXT_ID)); if (!t) return null; const { sessionId } = await send("Target.attachToTarget", { targetId: t.targetId, flatten: true });
     try { const r = await send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }, sessionId); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; } finally { await send("Target.detachFromTarget", { sessionId }).catch(() => {}); } };
@@ -140,7 +146,7 @@ export const sockId = (home, ms = 20000) => until(async () => { for (const id of
 // Ends the small helper the browser started (to see it come back).
 export function killHelper(home) {
   if (WIN) execFileSync("powershell", ["-NoProfile", "-Command", `Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*host.mjs*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`]);
-  else execSync(`pkill -9 -f '${home}/Pilot/host/host.mjs' || true`);
+  else execSync(`pkill -9 -f '${home}/Pilot/host/[h]ost.mjs' || true`);
 }
 export function wipe(home) { try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch {} }
 export function mcp(home, id, server) {

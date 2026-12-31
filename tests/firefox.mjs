@@ -29,21 +29,26 @@ export async function firefox({ exe, home, env, dir, st, headed, ext }) {
   p.stderr.on("data", (d) => (err += d)); p.stdout.on("data", (d) => (err += d)); p.on("error", (e) => (err += e));
   let m; for (let i = 0; i < 150 && !m; i++) { m = await marionette(port).catch(() => null); if (!m) await sleep(200); } if (!m) throw new Error("Firefox did not start: " + err.slice(-800));
   const caps = (await m.send("WebDriver:NewSession", { acceptInsecureCerts: true, unhandledPromptBehavior: "ignore" })).capabilities;
-  let page = null;
+  let page = null, openPage;
   if (ext) {
     // A page of the extension's own, only in this test copy: the way into its background code.
     const from = path.join(home, "Pilot", "extension-firefox"); fs.writeFileSync(path.join(from, "lab.html"), "<!doctype html><title>lab</title>");
     const r = await m.send("Addon:Install", { path: from, temporary: true }); if ((r.value ?? r) !== ID) throw new Error("wrong add-on id " + JSON.stringify(r));
-    const before = (await m.send("WebDriver:GetWindowHandles")); await m.send("Marionette:SetContext", { value: "chrome" });
-    await m.send("WebDriver:ExecuteScript", { script: `const w = Services.wm.getMostRecentWindow("navigator:browser"); w.gBrowser.addTab("moz-extension://${UUID}/lab.html", { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });`, args: [] }); await m.send("Marionette:SetContext", { value: "content" });
+    openPage = async () => { page = null; const before = (await m.send("WebDriver:GetWindowHandles")); await m.send("Marionette:SetContext", { value: "chrome" });
+    await m.send("WebDriver:ExecuteScript", { script: `const w = Services.wm.getEnumerator("navigator:browser").getNext(); w.gBrowser.addTab("moz-extension://${UUID}/lab.html", { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });`, args: [] }); await m.send("Marionette:SetContext", { value: "content" });
     for (let i = 0; i < 50 && !page; i++) { await sleep(100); for (const h of await m.send("WebDriver:GetWindowHandles")) if (!before.includes(h)) { await m.send("WebDriver:SwitchToWindow", { handle: h, focus: false }); if (/lab\.html/.test((await m.send("WebDriver:GetCurrentURL")).value)) page = h; } }
-    if (!page) throw new Error("the lab page did not open");
+    if (!page) throw new Error("the lab page did not open"); };
+    await openPage();
     await m.send("WebDriver:SetTimeouts", { script: 60000 });
   }
   let q = Promise.resolve();
   const worker = (expr) => (q = q.catch(() => {}).then(async () => {
-    const script = `const cb = arguments[arguments.length - 1]; (async () => { const bg = window.wrappedJSObject.browser.extension.getBackgroundPage(); const v = await (function () { with (bg) { return (${expr}); } })(); return v === undefined ? null : JSON.stringify(v); })().then((v) => cb({ v }), (e) => cb({ e: String(e) }));`;
-    const r = (await m.send("WebDriver:ExecuteAsyncScript", { script, args: [], sandbox: "default", newSandbox: true })).value; if (r.e) throw new Error(r.e); return r.v == null ? undefined : JSON.parse(r.v);
+    let code = `return (${expr});`; try { new Function(code); } catch { code = expr; }
+    const script = `const cb = arguments[arguments.length - 1]; (async () => { const bg = window.wrappedJSObject.browser.extension.getBackgroundPage(); const v = await (function () { with (bg) { ${code} } })(); return v === undefined ? null : JSON.stringify(v); })().then((v) => cb({ v }), (e) => cb({ e: String(e) }));`;
+    // An extension reload closes its pages: open the lab page again then.
+    const go = () => m.send("WebDriver:ExecuteAsyncScript", { script, args: [], sandbox: "default", newSandbox: true });
+    const r = (await go().catch(async (e) => { if (!/discarded|no such window|closed/i.test(e.message)) throw e; await openPage(); return go(); })).value;
+    if (r.e) throw new Error(r.e); return r.v == null ? undefined : JSON.parse(r.v);
   }));
   return { p, dir, version: "Firefox/" + caps.browserVersion, get err() { return err; }, cdp: { worker, send: async () => ({}) },
     openUserTab: (url) => worker(`browser.windows.create({ url: ${JSON.stringify(url)} }).then(() => 1)`),

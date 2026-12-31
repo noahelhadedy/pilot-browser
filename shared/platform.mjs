@@ -11,9 +11,10 @@ export const HOME = os.homedir();
 const LOCAL = process.env.LOCALAPPDATA || path.join(HOME, "AppData", "Local");
 const ROAMING = process.env.APPDATA || path.join(HOME, "AppData", "Roaming");
 const CONFIG = process.env.XDG_CONFIG_HOME || path.join(HOME, ".config");
-// Newer Firefox on Linux keeps its things in ~/.config/mozilla, unless ~/.mozilla is there. Never create that one next to
-// it: Firefox would switch over and the user's profile would seem gone.
-const MOZ = !fs.existsSync(path.join(HOME, ".mozilla")) && fs.existsSync(path.join(CONFIG, "mozilla")) ? path.join(CONFIG, "mozilla") : path.join(HOME, ".mozilla");
+// Newer Firefox on Linux keeps profiles in ~/.config/mozilla, unless ~/.mozilla/firefox is there. Never create that one: Firefox
+// would switch over and the user's profile would seem gone. Local helpers stay in ~/.mozilla/native-messaging-hosts either way.
+const MOZ = path.join(HOME, ".mozilla");
+const FOX = fs.existsSync(path.join(MOZ, "firefox")) ? path.join(MOZ, "firefox") : path.join(CONFIG, "mozilla", "firefox");
 const SUPPORT = path.join(HOME, "Library", "Application Support");
 
 // Where the running connections live (only this user can read it).
@@ -36,7 +37,7 @@ export const BROWSERS = {
   arc: { name: "Arc", mac: "Arc/User Data", win: [LOCAL, "Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data"], reg: "Arc" },
   dia: { name: "Dia", mac: "Dia/User Data" },
   comet: { name: "Comet", mac: "Comet", win: [LOCAL, "Perplexity/Comet/User Data"], reg: "Perplexity\\Comet", exe: "Perplexity/Comet/Application/comet.exe" },
-  firefox: { name: "Firefox", firefox: true, mac: "Firefox", linux: path.relative(CONFIG, path.join(MOZ, "firefox")), win: [ROAMING, "Mozilla/Firefox"], reg: "Mozilla", exe: "Mozilla Firefox/firefox.exe", bin: ["firefox"] },
+  firefox: { name: "Firefox", firefox: true, mac: "Firefox", linux: path.relative(CONFIG, FOX), win: [ROAMING, "Mozilla/Firefox"], reg: "Mozilla", exe: "Mozilla Firefox/firefox.exe", bin: ["firefox"] },
 };
 
 export function dataDir(id) {
@@ -76,7 +77,7 @@ export function exePath(id) {
   }
   return null;
 }
-export const installed = () => Object.keys(BROWSERS).filter((id) => exePath(id) || (dataDir(id) && fs.existsSync(dataDir(id))));
+export const installed = () => Object.keys(BROWSERS).filter((id) => exePath(id) || (dataDir(id) && fs.existsSync(path.join(dataDir(id), BROWSERS[id].firefox ? "profiles.ini" : "Local State"))));
 
 // ---- one connection per browser profile ----
 // id: the profile's email (or profile-xxxx), plus "+edge", "+firefox"... for every browser that isn't Google Chrome.

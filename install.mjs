@@ -49,11 +49,16 @@ for (const b of asked) if (!BROWSERS[b]) stop(`Unknown browser "${b}". Known: ${
 const browsers = [...new Set([...installed(), ...asked])];
 if (!browsers.length) stop("No supported browser was found. Install Google Chrome, Edge, Brave, Vivaldi, Opera, Chromium or Firefox, open it once, then run this again.");
 const done = [];
+// Some of them (Brave on a Mac, Opera on Windows) look for helpers in Google Chrome's place instead of their own. One
+// helper there serves them all: the extension itself says which browser it is in.
+const chromeToo = (id) => !BROWSERS[id].firefox && !browsers.includes("chrome");
 for (const id of browsers) {
   const b = BROWSERS[id];
+  // A batch file can only hold plain letters, a user name may have others: let Windows fill in the home folder.
+  const node = WIN && NODE.toLowerCase().startsWith(HOME.toLowerCase() + "\\") ? "%USERPROFILE%" + NODE.slice(HOME.length) : NODE;
   const run = path.join(APP, "host", WIN ? `run-${id}.cmd` : `run-${id}.sh`);
-  // %~dp0 (this file's folder) instead of the full path: a batch file can't hold every letter a user name can.
-  if (WIN) fs.writeFileSync(run, `@echo off\r\n"${NODE}" "%~dp0host.mjs" --browser ${id} %*\r\n`);
+  // %~dp0: this file's folder.
+  if (WIN) fs.writeFileSync(run, `@echo off\r\n"${node}" "%~dp0host.mjs" --browser ${id} %*\r\n`);
   else {
     fs.writeFileSync(run, `#!/bin/bash\nexec "${APP}/node.sh" "${APP}/host/host.mjs" --browser ${id} "$@"\n`);
     fs.chmodSync(run, 0o755);
@@ -66,13 +71,13 @@ for (const id of browsers) {
     if (!b.reg) continue;
     const file = path.join(APP, "host", `manifest-${id}.json`);
     fs.writeFileSync(file, manifest);
-    for (const reg of new Set([b.reg, ...(id === "opera" ? ["Google\\Chrome"] : [])])) // Opera reads Google Chrome's place
-      if (reg === b.reg || !browsers.includes("chrome")) execFileSync("reg.exe", ["add", `HKCU\\Software\\${reg}\\NativeMessagingHosts\\${HOST_NAME}`, "/ve", "/t", "REG_SZ", "/d", file, "/f"], { stdio: "ignore" });
+    for (const reg of new Set([b.reg, ...(chromeToo(id) ? ["Google\\Chrome"] : [])])) execFileSync("reg.exe", ["add", `HKCU\\Software\\${reg}\\NativeMessagingHosts\\${HOST_NAME}`, "/ve", "/t", "REG_SZ", "/d", file, "/f"], { stdio: "ignore" });
   } else {
-    const dir = hostsDir(id);
-    if (!dir) continue;
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, HOST_NAME + ".json"), manifest);
+    if (!hostsDir(id)) continue;
+    for (const dir of [hostsDir(id), ...(chromeToo(id) ? [hostsDir("chrome")] : [])]) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, HOST_NAME + ".json"), manifest);
+    }
   }
   done.push(id);
 }
@@ -84,7 +89,11 @@ if (chromium.length) say(`
 Now in ${chromium.length > 1 ? "the browser" : BROWSERS[chromium[0]].name}, in the profile Claude should use:
   1. Open chrome://extensions
   2. Turn on "Developer mode"
-  3. Click "Load unpacked" and choose: ${path.join(APP, "extension")}`);
+  3. Click "Load unpacked" and choose: ${path.join(APP, "extension")}${done.includes("brave") ? `
+  4. In Brave, open brave://settings/downloads and turn off "Ask where to save each file before downloading",
+     or every download waits for you in a Save window.` : ""}${done.includes("vivaldi") ? `
+  4. In Vivaldi, open Settings, Downloads and turn on "Save Files to Default Location Without Asking",
+     or every download waits for you.` : ""}`);
 if (done.includes("firefox")) say(`
 For Firefox instead:
   1. Open about:debugging#/runtime/this-firefox
