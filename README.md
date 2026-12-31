@@ -15,7 +15,7 @@ Claude has an official Chrome extension. If you use one Claude account and one C
 Pilot is for you if you:
 
 - switch between Claude accounts and don't want to sign in again inside Chrome each time
-- keep work, clients and personal life in separate Chrome profiles. Each profile gets its own connection, so Claude can't mix them up
+- use multiple accounts in Chrome, each in its own profile. Each profile gets its own connection, so Claude can't mix them up
 - run several Claude sessions at once, each in its own tabs
 - want to read and change the code
 
