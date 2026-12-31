@@ -1,0 +1,9 @@
+name: probe
+on: { push: { branches: ["probe/**"] } }
+jobs:
+  p:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - { shell: bash, run: bash tests/safari-probe.sh }
