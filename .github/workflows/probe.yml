@@ -1,0 +1,16 @@
+name: probe
+on: { push: { branches: ["probe/**"] } }
+concurrency: { group: "p-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  p:
+    name: ${{ matrix.os }} ${{ matrix.b }} ${{ matrix.run }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy: { fail-fast: false, matrix: { include: [{ b: opera, run: "tools", os: windows-latest }, { b: vivaldi, run: "claims", os: ubuntu-latest }, { b: vivaldi, run: "claims", os: windows-latest }, { b: vivaldi, run: "claims safety", os: macos-latest }] } }
+    env: { PILOT_BROWSER: "${{ matrix.b }}", RUN: "${{ matrix.run }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - { shell: bash, run: "bash tests/get-browser.sh ${{ matrix.b }}" }
+      - { shell: bash, run: bash tests/run-all.sh }
