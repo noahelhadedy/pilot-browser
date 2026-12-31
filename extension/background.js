@@ -98,6 +98,7 @@ function blockedReason(url) {
 // "example.com" -> https://example.com, "localhost:3000" -> http://localhost:3000
 function withScheme(url) {
   const u = String(url || "").trim();
+  if (/^\d+$/.test(u)) throw new Error(`"${u}" is not a web address`); // browsers read it as an IP number and can wait for it for a long time
   if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(u) || u === "back" || u === "forward") return u;
   return (/^(localhost|127\.|\[::1\]|[^/]+\.(localhost|test)(:|\/|$))/i.test(u) ? "http://" : "https://") + u;
 }
