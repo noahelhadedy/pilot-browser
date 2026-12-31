@@ -13,7 +13,7 @@ const VERSION = chrome.runtime.getManifest().version;
 // Bump on every code change: a profile that was shut down can wake up running Chrome's cached copy of the old
 // code (the manifest is re-read, the service worker isn't). The MCP server compares this with the file on disk
 // and reloads the extension when they differ.
-const CODE_STAMP = "1.0.0.3";
+const CODE_STAMP = "1.0.1.0";
 const IDLE_DETACH_MS = 2 * 60 * 1000; // the yellow "debugging" bar goes away 2 min after Claude stops
 const FRAME_MAX_W = 1280; // screenshots are scaled to fit this frame; Claude's coordinates use the frame
 const FRAME_MAX_H = 900;
@@ -176,6 +176,14 @@ async function viewOverride(tabId) {
 const blobToB64 = async (blob) => b64(await blob.arrayBuffer());
 const slug = (s) => String(s || "page").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "page";
 const EMU_KEYS = ["colorScheme", "reducedMotion", "contrast", "forcedColors", "media", "offline", "latencyMs", "downloadKbps", "uploadKbps", "geolocation", "timezone", "locale", "userAgent", "blockUrls"];
+// Browser name and language go to the site in one setting, shared by phone sizes and emulate: always set both.
+const agentPlatform = (ua) => (/iPhone|iPad/.test(ua) ? "iPhone" : /Android/.test(ua) ? "Linux armv8l" : "");
+async function applyAgent(tabId, v, e) {
+  const userAgent = (e && e.userAgent) || (v && v.userAgent) || navigator.userAgent;
+  const l = e && e.locale;
+  const platform = v && v.mobile ? agentPlatform(userAgent) : "";
+  await cdp(tabId, "Network.setUserAgentOverride", { userAgent, ...(platform ? { platform } : {}), ...(l ? { acceptLanguage: l.includes("-") ? `${l},${l.split("-")[0]}` : l } : {}) }).catch(() => {});
+}
 async function applyEmu(tabId, e, prev = {}) {
   const run = (m, p) => cdp(tabId, m, p).catch(() => {});
   const feat = (name, v) => ({ name, value: v || "" });
@@ -187,8 +195,7 @@ async function applyEmu(tabId, e, prev = {}) {
   else if (prev.geolocation) await run("Emulation.clearGeolocationOverride");
   if (e.timezone || prev.timezone) await run("Emulation.setTimezoneOverride", { timezoneId: e.timezone || "" });
   if (e.locale || prev.locale) await run("Emulation.setLocaleOverride", e.locale ? { locale: e.locale } : {});
-  if (e.userAgent) await run("Network.setUserAgentOverride", { userAgent: e.userAgent });
-  else if (prev.userAgent) await run("Network.setUserAgentOverride", { userAgent: navigator.userAgent });
+  if (e.userAgent || prev.userAgent || e.locale || prev.locale) await applyAgent(tabId, await viewOverride(tabId), e);
   if ((e.blockUrls && e.blockUrls.length) || (prev.blockUrls && prev.blockUrls.length)) await run("Network.setBlockedURLs", { urls: e.blockUrls || [] });
 }
 async function reapplyEmu(tabId) {
@@ -217,7 +224,7 @@ async function applyView(tabId, v) {
     // left every click waiting for an answer that never came.
     await run("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   }
-  if (v.userAgent) await run("Network.setUserAgentOverride", { userAgent: v.userAgent, ...(v.mobile ? { platform: /iPhone|iPad/.test(v.userAgent) ? "iPhone" : "Linux armv8l" } : {}) });
+  if (v.userAgent) await applyAgent(tabId, v, ((await chrome.storage.local.get("emus")).emus || {})[tabId]);
 }
 
 
@@ -2489,7 +2496,7 @@ const commands = {
     if (dbg.has(tabId)) {
       if (had && (had.mobile || had.userAgent) && !(view && view.mobile)) {
         await applyView(tabId, null);
-        if (had.userAgent) await cdp(tabId, "Network.setUserAgentOverride", { userAgent: navigator.userAgent }).catch(() => {});
+        if (had.userAgent) await applyAgent(tabId, view, ((await chrome.storage.local.get("emus")).emus || {})[tabId]);
       }
       await applyView(tabId, view);
       if (!view) await reapplyEmu(tabId);
