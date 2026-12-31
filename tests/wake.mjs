@@ -21,7 +21,7 @@ const data = path.join(home, "Library/Application Support", BROWSERS[BROWSER].ma
 const edit = (f, a, b) => { const s = fs.readFileSync(f, "utf8"); if (s.split(a).length !== 2) throw new Error("not found once: " + a); fs.writeFileSync(f, s.replace(a, () => b)); };
 const server = path.join(home, "Pilot/server/mcp.mjs");
 edit(path.join(home, "Pilot/shared/platform.mjs"), '"-na", b.name, "--args", ', `"-na", b.name, "--env", ${JSON.stringify("HOME=" + home)}, "--env", ${JSON.stringify("CFFIXED_USER_HOME=" + home)}, "--args", ${JSON.stringify("--user-data-dir=" + c.dir)}, ${RESTORE ? '"--restore-last-session", ' : ""}"--use-mock-keychain", "--no-first-run", "--no-default-browser-check", "--ignore-certificate-errors", ${BRANDED ? "" : JSON.stringify("--load-extension=" + path.join(home, "Pilot/extension")) + ', "--disable-features=DisableLoadExtensionCommandLineSwitch", '}${JSON.stringify(`--host-resolver-rules=MAP *:443 127.0.0.1:${st.https}, MAP *:80 127.0.0.1:${st.http}`)}, `);
-if (process.env.OLD) edit(server, "(quiet ? openCommand(argEmail, dir) : wake())", "wake()");
+if (process.env.OLD) edit(server, "...(quiet ? [] : [\"https://pilot.invalid/wake\"])", "\"https://pilot.invalid/wake\"");
 // A browser fresh from the internet makes macOS ask "are you sure?" the first time. A person has answered that long ago.
 try { execFileSync("xattr", ["-dr", "com.apple.quarantine", EXE.replace(/\/Contents\/.*/, "")], { stdio: "ignore" }); } catch {}
 execFileSync("open", ["-a", "TextEdit"]); if (!(await until(() => front() === "TextEdit", 15000))) console.log("in front before the test: " + raw().slice(0, 200)); await sleep(1000);
