@@ -417,6 +417,11 @@ async function keepMinimized(winId) {
   if (w && w.state !== "minimized") await chrome.windows.update(winId, { state: "minimized" }).catch(() => {});
 }
 
+// Firefox on macOS can bring a new window up again right after it was minimized: look once more a moment later.
+function stayDown(winId) {
+  if (IS_MAC && chrome.debugger.CANNOT) for (const ms of [500, 1500]) setTimeout(() => keepMinimized(winId), ms);
+}
+
 // Claude's window lives while Claude works: tabs_close leaves a blank tab (reused by the next tabs_create), and
 // tidyUp closes the window once Pilot has been idle a while (every Chrome window Claude opens gets closed).
 const claimed = new Set();
@@ -458,6 +463,7 @@ async function newAgentTabNow() {
     chrome.tabs.update(id, { autoDiscardable: false }).catch(() => {});
     await drawn(id);
     await keepMinimized(win);
+    stayDown(win);
     return id;
   }
   const w = await chrome.windows.create({ url: "about:blank", focused: false, state: "minimized" });
@@ -465,6 +471,7 @@ async function newAgentTabNow() {
   await drawn(w.tabs[0].id);
   await fitWindow(w.id).catch(() => {});
   await keepMinimized(w.id);
+  stayDown(w.id);
   claimed.add(w.tabs[0].id);
   chrome.tabs.update(w.tabs[0].id, { autoDiscardable: false }).catch(() => {});
   return w.tabs[0].id;
@@ -2118,7 +2125,7 @@ const commands = {
         await noSecretFocus(tabId);
         const parts = text.split("\n");
         for (let i = 0; i < parts.length; i++) {
-          if (parts[i]) await input(tabId, "Input.insertText", { text: parts[i] }, 15000 + parts[i].length / 5); // very long Arabic text can take 15 s
+          if (parts[i]) await input(tabId, "Input.insertText", { text: parts[i] }, 20000 + parts[i].length / 2); // very long Arabic text can take half a minute on a slow Mac
           if (i < parts.length - 1) await pressCombo(tabId, "Enter");
         }
         await settle(tabId);
@@ -2608,7 +2615,7 @@ const commands = {
       if (d && d.state === "interrupted") throw new Error(`download failed: ${d.error} (${d.filename || d.url})`);
       await sleep(500);
     }
-    throw new Error(`no download finished within ${lim / 1000}s`);
+    throw new Error(`no download finished within ${lim / 1000}s. The browser may be asking where to save it: then the user has to answer, or turn off "Ask where to save each file" in its settings, Downloads.`);
   },
   async resize_window({ tabId, width, height, reset = false, device, mobile, deviceScaleFactor }) {
     await agentTab(tabId);
