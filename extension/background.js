@@ -1492,9 +1492,14 @@ async function point(tabId, a) {
 }
 // Input (and page scripts) after an action that opens alert()/confirm() don't finish until the dialog is
 // closed: stop waiting as soon as one opens, resolving { dialog: true }.
-// Leave without the question: the page doesn't get to ask.
-function dontAsk(tabId) {
-  const func = () => window.addEventListener("beforeunload", (e) => e.stopImmediatePropagation(), true);
+// The user agreed to lose what is in this page. If it comes back from the history, it only counts again once it is used again.
+function mayLose(tabId) {
+  const func = () => {
+    const left = Symbol.for("pilot-left");
+    if (window[left] === undefined) addEventListener("beforeunload", (e) => { if (window[left] && e.isTrusted) e.stopImmediatePropagation(); }, true); // the browser itself doesn't ask either
+    window[left] = true;
+    for (const t of ["mousedown", "keydown"]) addEventListener(t, () => { window[left] = false; }, { capture: true, once: true });
+  };
   return Promise.race([chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func, world: "MAIN", injectImmediately: true }).catch(() => {}), sleep(3000)]);
 }
 // Would the page (or a frame in it) ask "Leave site?"? Like the browser: only when something was clicked or typed there.
@@ -1502,7 +1507,7 @@ async function unsaved(tabId) {
   const used = !!(dbg.get(tabId) || {}).used;
   // The page remembers it too, after Pilot was idle or when the user did the typing.
   const ask = (used) => {
-    if (!used && !(navigator.userActivation || {}).hasBeenActive) return false;
+    if (!used && (!(navigator.userActivation || {}).hasBeenActive || window[Symbol.for("pilot-left")])) return false;
     const e = document.createEvent("BeforeUnloadEvent");
     e.initEvent("beforeunload", false, true);
     return !window.dispatchEvent(e) || !!e.returnValue;
@@ -2184,7 +2189,7 @@ const commands = {
     // Firefox only asks "Leave site?" after a real click, Opera on Windows leaves without asking, and Vivaldi crashes when a
     // tab that asked is closed later: ask the page itself.
     const askPage = vivaldi || (BROWSER === "opera" && !IS_MAC);
-    if (vivaldi && force) await dontAsk(tabId);
+    if (askPage && force) await mayLose(tabId);
     if (!force && (chrome.debugger.unsaved ? await chrome.debugger.unsaved(tabId) : askPage && (await unsaved(tabId))))
       throw new Error('The page asked "Leave site? Changes you made may not be saved." so Claude stayed on it. Call navigate again with force: true only if the unsaved input is yours or the user agreed to lose it.');
     const t0 = Date.now();
