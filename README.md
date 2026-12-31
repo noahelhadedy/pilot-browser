@@ -69,7 +69,7 @@ If the browser is closed, Pilot opens it in the background when Claude needs it.
 
 ## What works where
 
-Every push runs Pilot's tests in the real browsers, on real macOS, Windows and Linux machines. A tick means all the tests for that browser passed there. On Linux they run on X11. On Wayland, which Ubuntu uses by default, we ran the main tests by hand on GNOME: Chrome and Vivaldi passed. Firefox passed too, except that Claude's window may stay open there instead of minimized.
+Every push runs Pilot's tests in the real browsers, on real macOS, Windows and Linux machines. A tick means all the tests for that browser passed there. On Linux they run on X11. On Wayland, which Ubuntu uses by default, we ran the main tests by hand on GNOME: Chrome and Vivaldi passed. In Firefox the tools passed, but Claude's window may stay open instead of minimized, and the sign-in test failed.
 
 | | macOS | Windows | Linux |
 |---|---|---|---|
@@ -86,7 +86,7 @@ Other browsers built on Chrome, like Arc, should work: run the installer with `-
 
 **The window.** On macOS Claude's window stays minimized. On Windows and Linux it can come up for a moment when Claude clicks or takes a screenshot, and on Linux it may take the keyboard while it does.
 
-**Vivaldi** doesn't draw a minimized window, so there Claude's window stays open while it works and goes down about 15 seconds after the last action. On a Mac it can come to the front when Claude starts.
+**Vivaldi** doesn't draw a minimized window, so there Claude's window stays open while it works and goes down about 15 seconds after the last action. On a Mac it can come to the front when Claude starts. On a Mac it also closed a question from a page by itself, twice in several hundred tries. Pilot tells Claude when that happens, so it can do the step again.
 
 ### Firefox and Safari
 

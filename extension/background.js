@@ -779,6 +779,7 @@ chrome.debugger.onEvent.addListener(({ tabId }, method, p) => {
     s.dialog = { type: p.type, message: p.message, defaultPrompt: p.defaultPrompt };
     for (const f of s.dialogWaiters || []) f();
   } else if (method === "Page.javascriptDialogClosed") {
+    if (s.dialog && s.dialog.type !== "beforeunload" && !s.answering) s.lostDialog = { type: s.dialog.type, ok: !!p.result, at: Date.now() };
     s.dialog = null;
   }
   // wake anything waiting for the page to start/finish loading (see waitNav)
@@ -2598,10 +2599,26 @@ const commands = {
       await cdp(tabId, "Page.handleJavaScriptDialog", { accept: !!accept, promptText });
       return { text: `the next confirm or prompt on this page gets ${accept ? "OK" : "Cancel"}. Safari can't hold a dialog open, so an earlier one was answered with Cancel already: do the step that opened it again.` };
     }
-    if (!s.dialog) return { text: "no dialog is open" };
+    // Vivaldi now and then closes a dialog by itself, and a person can too: say so, or Claude thinks its answer counted.
+    const lost = (d) => {
+      s.lostDialog = null;
+      return new Error(`The ${d.type} dialog was closed before this answer arrived, by the browser or the user. The page got ${d.ok ? "OK" : "Cancel"}. If that is not the answer you wanted, do the step that opened it again.`);
+    };
+    if (!s.dialog) {
+      if (s.lostDialog && Date.now() - s.lostDialog.at < 60000) throw lost(s.lostDialog);
+      return { text: "no dialog is open" };
+    }
     const d = s.dialog;
-    await cdp(tabId, "Page.handleJavaScriptDialog", { accept: !!accept, promptText });
-    s.dialog = null;
+    s.answering = true;
+    try {
+      await cdp(tabId, "Page.handleJavaScriptDialog", { accept: !!accept, promptText });
+    } catch (e) {
+      if (/No dialog is showing/.test(e.message)) throw lost(s.lostDialog || d);
+      throw e;
+    } finally {
+      s.answering = false;
+      s.dialog = null;
+    }
     return { handled: d, accepted: !!accept };
   },
   // Emulated viewport for responsive checks. reset: back to the real window size (the natural default).
