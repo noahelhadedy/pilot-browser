@@ -15,16 +15,22 @@ const stop = (s) => { say(s); process.exit(1); };
 if (Number(process.versions.node.split(".")[0]) < 18) stop(`Node.js 18 or newer is needed (you have ${process.version}).`);
 if (!WIN && !MAC && process.platform !== "linux") stop(`Pilot works on macOS, Windows and Linux (this is ${process.platform}).`);
 
+// Not fs.cpSync: on Windows some Node versions break it on folders with letters outside English (C:\\Users\\Zoé).
+function copy(from, to) {
+  if (!fs.statSync(from).isDirectory()) return fs.writeFileSync(to, fs.readFileSync(from));
+  fs.mkdirSync(to, { recursive: true });
+  for (const f of fs.readdirSync(from)) copy(path.join(from, f), path.join(to, f));
+}
 // 1. Copy to a fixed place, so the downloaded folder can be deleted.
 if (fs.realpathSync.native(SRC) !== (fs.existsSync(APP) ? fs.realpathSync.native(APP) : "")) {
   fs.mkdirSync(APP, { recursive: true });
   for (const f of ["extension", "extension-firefox", "host", "server", "shared", "install.mjs", "install.sh", "install.cmd", "README.md", "LICENSE"])
-    if (fs.existsSync(path.join(SRC, f))) fs.cpSync(path.join(SRC, f), path.join(APP, f), { recursive: true, force: true });
+    if (fs.existsSync(path.join(SRC, f))) copy(path.join(SRC, f), path.join(APP, f));
 }
 // Firefox: the same extension with its own manifest and a layer for what Firefox does differently.
 const FF = path.join(APP, "extension-firefox");
-fs.cpSync(path.join(APP, "extension", "background.js"), path.join(FF, "background.js"));
-fs.cpSync(path.join(APP, "extension", "icons"), path.join(FF, "icons"), { recursive: true });
+copy(path.join(APP, "extension", "background.js"), path.join(FF, "background.js"));
+copy(path.join(APP, "extension", "icons"), path.join(FF, "icons"));
 
 // 2. Let each browser start Pilot's local helper. Browsers have a bare PATH, so node goes in with its full path.
 if (!WIN) {
@@ -43,6 +49,9 @@ for (const b of asked) if (!BROWSERS[b]) stop(`Unknown browser "${b}". Known: ${
 const browsers = [...new Set([...installed(), ...asked])];
 if (!browsers.length) stop("No supported browser was found. Install Google Chrome, Edge, Brave, Vivaldi, Opera, Chromium or Firefox, open it once, then run this again.");
 const done = [];
+// Some of them (Brave on a Mac, Opera on Windows) look for helpers in Google Chrome's place instead of their own. One
+// helper there serves them all: the extension itself says which browser it is in.
+const chromeToo = (id) => !BROWSERS[id].firefox && !browsers.includes("chrome");
 for (const id of browsers) {
   const b = BROWSERS[id];
   const run = path.join(APP, "host", WIN ? `run-${id}.cmd` : `run-${id}.sh`);
@@ -60,13 +69,13 @@ for (const id of browsers) {
     if (!b.reg) continue;
     const file = path.join(APP, "host", `manifest-${id}.json`);
     fs.writeFileSync(file, manifest);
-    for (const reg of new Set([b.reg, ...(id === "opera" ? ["Google\\Chrome"] : [])])) // Opera reads Google Chrome's place
-      if (reg === b.reg || !browsers.includes("chrome")) execFileSync("reg.exe", ["add", `HKCU\\Software\\${reg}\\NativeMessagingHosts\\${HOST_NAME}`, "/ve", "/t", "REG_SZ", "/d", file, "/f"], { stdio: "ignore" });
+    for (const reg of new Set([b.reg, ...(chromeToo(id) ? ["Google\\Chrome"] : [])])) execFileSync("reg.exe", ["add", `HKCU\\Software\\${reg}\\NativeMessagingHosts\\${HOST_NAME}`, "/ve", "/t", "REG_SZ", "/d", file, "/f"], { stdio: "ignore" });
   } else {
-    const dir = hostsDir(id);
-    if (!dir) continue;
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, HOST_NAME + ".json"), manifest);
+    if (!hostsDir(id)) continue;
+    for (const dir of [hostsDir(id), ...(chromeToo(id) ? [hostsDir("chrome")] : [])]) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, HOST_NAME + ".json"), manifest);
+    }
   }
   done.push(id);
 }

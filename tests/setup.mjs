@@ -1,5 +1,5 @@
 // The installer in the situations people will really have.
-import { WIN, MAC, BROWSER, SRC, newHome, fakeClaude, install, envFor, sites, chrome, linkManifest, manifestOf, runDir, sockId, test, ok, until, sleep, mcp, wipe, summary } from "./lab.mjs";
+import { FF, WIN, MAC, BROWSER, SRC, newHome, fakeClaude, install, envFor, sites, chrome, linkManifest, manifestOf, runDir, sockId, test, ok, until, sleep, mcp, wipe, summary } from "./lab.mjs";
 import fs from "node:fs"; import net from "node:net"; import path from "node:path"; import { execFileSync, spawnSync, spawn as spawnChild } from "node:child_process";
 // Pretends that a profile's extension is connected.
 const sock = (h, id) => new Promise((r) => {
@@ -35,12 +35,12 @@ if (!WIN) await test("Node moved after install: another one is found", async () 
   const h = newHome(); const s = await sock(h, "a@gmail.com"); await install(h).done; s.close(); const f = h + "/Pilot/node.sh"; const v = h + "/.volta/bin"; fs.mkdirSync(v, { recursive: true }); fs.symlinkSync(process.execPath, v + "/node");
   fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(`"${process.execPath}"`, "/gone/node").replace("/opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node", "/gone/a /gone/b")); const out = execFileSync(f, ["-p", "2+2"], { env: envFor(h) }).toString().trim(); wipe(h); ok(out === "4");
 });
-await test("extension loaded BEFORE the installer ran: connects by itself", async () => {
+if (!FF) await test("extension loaded BEFORE the installer ran: connects by itself", async () => {
   const h = newHome(), st = await sites(); if (WIN) try { execFileSync("reg.exe", ["delete", "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.pilot.bridge", "/f"], { stdio: "ignore" }); } catch {}
   fs.mkdirSync(path.join(h, "Pilot")); fs.cpSync(path.join(SRC, "extension"), path.join(h, "Pilot", "extension"), { recursive: true }); const c = await chrome(h, st); await sleep(12000);
   const i = install(h); await until(() => /Waiting/.test(i.out)); linkManifest(h, c.dir); const t = Date.now(); const id = await sockId(h); const r = await Promise.race([i.done, sleep(8000)]); i.kill(); await c.kill(); st.stop(); wipe(h); ok(id && r?.code === 0, "never connected"); return Date.now() - t + " ms after the install";
 }, 90000);
-await test("browser restarted: Pilot is still there, old iPhone mode doesn't stick to a new tab", async () => {
+if (!FF) await test("browser restarted: Pilot is still there, old iPhone mode doesn't stick to a new tab", async () => {
   const h = newHome(), st = await sites(); const i = install(h); await until(() => /Waiting/.test(i.out)); let c = await chrome(h, st); const id = await sockId(h); const m = mcp(h, id);
   const t = (await m.call("tabs_create", { url: "https://shop.example/app" })).tabId; await m.call("resize_window", { tabId: t, device: "iphone" }); await sleep(500); await c.kill(); c = await chrome(h, st); await sockId(h); await sleep(1500);
   const s = await c.cdp.worker("chrome.storage.local.get(null)"); const n = await m.call("tabs_create", { url: "https://shop.example/two" }); m.stop(); i.kill(); await c.kill(); st.stop(); wipe(h); ok(!Object.keys(s.views || {}).length, JSON.stringify(s)); ok(n.title === "Second page"); return "same connection works after a restart";

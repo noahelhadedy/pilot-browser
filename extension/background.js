@@ -20,6 +20,7 @@ const FRAME_MAX_H = 900;
 const MIN_NATURAL = { width: 1000, height: 600 }; // a smaller real window gets an emulated 1280x860 viewport
 let port = null;
 let retryTimer = null;
+const CANNOT = chrome.debugger.CANNOT || { emulate: [] }; // Firefox: what it has no way to do (see firefox.js)
 const IS_MAC = /Mac/.test(navigator.userAgent);
 // Which browser this is, when it says so (the installer's own guess is used otherwise). One helper serves them all, and
 // the same email can be signed in to two browsers.
@@ -192,7 +193,8 @@ async function applyAgent(tabId, v, e) {
   await cdp(tabId, "Network.setUserAgentOverride", { userAgent, ...(platform ? { platform } : {}), ...(l ? { acceptLanguage: l.includes("-") ? `${l},${l.split("-")[0]}` : l } : {}) }).catch(() => {});
 }
 async function applyEmu(tabId, e, prev = {}) {
-  const run = (m, p) => cdp(tabId, m, p).catch(() => {});
+  const refused = []; // what this browser does not let an extension change
+  const run = (m, p, key) => cdp(tabId, m, p).catch((x) => { if (key && e[key]) refused.push(`${key}: ${String((x && x.message) || x).replace(/^.*"message":"([^"]+)".*$/, "$1")}`); });
   const feat = (name, v) => ({ name, value: v || "" });
   if (["colorScheme", "reducedMotion", "contrast", "forcedColors", "media"].some((k) => e[k] || prev[k]))
     await run("Emulation.setEmulatedMedia", { media: e.media || "", features: [feat("prefers-color-scheme", e.colorScheme), feat("prefers-reduced-motion", e.reducedMotion), feat("prefers-contrast", e.contrast), feat("forced-colors", e.forcedColors)] });
@@ -200,10 +202,11 @@ async function applyEmu(tabId, e, prev = {}) {
     await run("Network.emulateNetworkConditions", { offline: !!e.offline, latency: Number(e.latencyMs) || 0, downloadThroughput: e.downloadKbps ? (e.downloadKbps * 1024) / 8 : -1, uploadThroughput: e.uploadKbps ? (e.uploadKbps * 1024) / 8 : -1 });
   if (e.geolocation) await run("Emulation.setGeolocationOverride", { latitude: e.geolocation.latitude, longitude: e.geolocation.longitude, accuracy: e.geolocation.accuracy || 50 });
   else if (prev.geolocation) await run("Emulation.clearGeolocationOverride");
-  if (e.timezone || prev.timezone) await run("Emulation.setTimezoneOverride", { timezoneId: e.timezone || "" });
-  if (e.locale || prev.locale) await run("Emulation.setLocaleOverride", e.locale ? { locale: e.locale } : {});
+  if (e.timezone || prev.timezone) await run("Emulation.setTimezoneOverride", { timezoneId: e.timezone || "" }, "timezone");
+  if (e.locale || prev.locale) await run("Emulation.setLocaleOverride", e.locale ? { locale: e.locale } : {}, "locale");
   if (e.userAgent || prev.userAgent || e.locale || prev.locale) await applyAgent(tabId, await viewOverride(tabId), e);
   if ((e.blockUrls && e.blockUrls.length) || (prev.blockUrls && prev.blockUrls.length)) await run("Network.setBlockedURLs", { urls: e.blockUrls || [] });
+  return refused;
 }
 async function reapplyEmu(tabId) {
   const { emus } = await chrome.storage.local.get("emus");
@@ -350,11 +353,16 @@ async function settle(tabId, since = Date.now() - 1000) {
 
 const SLOW_NOTE = "the page is still loading after 30 s. Use wait_for, or read what is there already.";
 const navFail = new Map(); // tabId -> why the last page load failed (site down, wrong address, no internet)
-chrome.webNavigation.onErrorOccurred.addListener((d) => { if (d.frameId === 0 && !/ERR_ABORTED/.test(d.error)) navFail.set(d.tabId, { at: Date.now(), error: d.error }); });
+chrome.webNavigation.onErrorOccurred.addListener((d) => { if (d.frameId === 0 && !/ERR_ABORTED|2152398850/.test(d.error)) navFail.set(d.tabId, { at: Date.now(), error: d.error }); });
 async function landed(tabId, since, r) {
   const f = navFail.get(tabId);
   const info = await tabInfo(tabId);
   if (f && f.at >= since) return { ...info, error: `the page did not load (${f.error})` };
+  // Firefox doesn't always report it, but no extension can run in its error page.
+  if (chrome.debugger.CANNOT && /^https?:/.test(info.url)) {
+    const e = await chrome.scripting.executeScript({ target: { tabId }, func: () => 1 }).then(() => null, (x) => x);
+    if (e && /host permission/i.test(e.message)) return { ...info, error: `the page did not load (${info.title || "error page"})` };
+  }
   return r === "slow" ? { ...info, note: SLOW_NOTE } : info;
 }
 async function tabInfo(tabId) {
@@ -535,6 +543,14 @@ chrome.tabs.onCreated.addListener(async (t) => {
   if (!win || t.windowId === win || !(await openedByClaude(t, win))) return;
   chrome.windows.update(t.windowId, { state: "minimized" }).catch(() => {});
   chrome.tabs.update(t.id, { autoDiscardable: false }).catch(() => {});
+});
+// Firefox doesn't say which tab opened a popup window here, but it does on this event.
+if (chrome.debugger.CANNOT) chrome.webNavigation.onCreatedNavigationTarget.addListener(async (d) => {
+  const win = await agentWindowId(), from = await chrome.tabs.get(d.sourceTabId).catch(() => null), t = await chrome.tabs.get(d.tabId).catch(() => null);
+  if (!win || !from || !t || (from.windowId !== win && !popups.has(from.id))) return;
+  if (t.windowId === win) return;
+  popups.add(t.id);
+  chrome.windows.update(t.windowId, { state: "minimized" }).catch(() => {});
 });
 
 async function agentTab(tabId) {
@@ -1094,7 +1110,7 @@ function pageOp(op, arg) {
       return { secret: false };
     }
     if (op === "secretFocus") {
-      let el = document.hasFocus() ? document.activeElement : null;
+      let el = arg.always || document.hasFocus() ? document.activeElement : null;
       while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
       return { secret: isSecretField(el), url: location.href };
     }
@@ -1288,7 +1304,7 @@ function parseRef(ref) {
 }
 const frameRefs = (s, frameId) => (frameId ? s.replace(/\[ref_(\d+)\]/g, `[ref_${frameId}-$1]`) : s);
 
-async function page(tabId, op, arg = {}, frameId = 0) {
+async function page(tabId, op, arg = {}, frameId = 0, world = "ISOLATED") {
   if (paused) throw new Error(STOPPED);
   if (frameId) {
     const f = await chrome.webNavigation.getFrame({ tabId, frameId }).catch(() => null);
@@ -1297,7 +1313,7 @@ async function page(tabId, op, arg = {}, frameId = 0) {
   }
   const res = await untilDialog(
     tabId,
-    withTimeout(chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: pageOp, args: [op, arg] }), 20000, "page script")
+    withTimeout(chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: pageOp, args: [op, arg], world }), 20000, "page script")
   );
   if (res && res.dialog) throw new Error(DIALOG_OPEN);
   const [r] = res;
@@ -1325,6 +1341,12 @@ async function pageAll(tabId, op, arg = {}) {
 
 // Typing, pasting or dropping text: never into a password, code or card field (localhost test logins excepted).
 async function noSecretFocus(tabId) {
+  if (chrome.debugger.focusedFrame) {
+    // Firefox: a minimized window never "has the focus", so ask the frame that would get the keys.
+    const f = await page(tabId, "secretFocus", { always: true }, await chrome.debugger.focusedFrame(tabId)).catch((e) => (/could not run|permission/i.test(String(e && e.message)) ? {} : Promise.reject(e)));
+    if (f.secret && !isLocalDev(f.url)) throw new Error(SECRET_FIELD);
+    return;
+  }
   const seen = await pageAll(tabId, "secretFocus").catch((e) => {
     if (/error page|cannot access|cannot be scripted|could not run/i.test(String(e && e.message))) return []; // no page to type into
     throw e;
@@ -1399,6 +1421,13 @@ function untilDialog(tabId, p) {
 }
 const mouse = (tabId, type, x, y, extra = {}) => input(tabId, "Input.dispatchMouseEvent", { type, x, y, ...extra });
 
+// On Linux a mouse press brings the window up, even a minimized one: put it straight back.
+async function tuck(tabId) {
+  if (IS_MAC || chrome.debugger.CANNOT) return;
+  const t = await chrome.tabs.get(tabId).catch(() => null);
+  if (t) await keepMinimized(t.windowId);
+}
+
 // The pointer moves to the target in a few steps, so hover menus and drag targets on the way react.
 async function moveTo(tabId, x, y, extra = {}) {
   const s = dbg.get(tabId) || {};
@@ -1425,6 +1454,7 @@ async function clickAt(tabId, x, y, button = "left", count = 1, modifiers = 0) {
     await mouse(tabId, "mousePressed", x, y, { button, buttons: BUTTONS[button], clickCount: i, modifiers });
     await mouse(tabId, "mouseReleased", x, y, { button, buttons: 0, clickCount: i, modifiers });
   }
+  await tuck(tabId);
 }
 
 // On SLOW_HOSTS actions are at least a second apart and capped at 30 a minute per site.
@@ -1480,13 +1510,26 @@ async function pressCombo(tabId, combo) {
 const images = new Map();
 let imageSeq = 0;
 
+// On Linux a page in a minimized window draws nothing by itself: a picture can wait forever for the next frame. Asking
+// again makes the browser draw one, so ask until one of the requests is answered.
+async function shot(tabId, params, ms) {
+  if (IS_MAC || chrome.debugger.CANNOT) return cdp(tabId, "Page.captureScreenshot", params, ms);
+  const end = Date.now() + ms, asked = [];
+  for (let wait = 500; ; wait = Math.min(4000, wait * 2)) {
+    asked.push(cdp(tabId, "Page.captureScreenshot", params, Math.max(1000, end - Date.now())));
+    const r = await Promise.race([...asked, new Promise((res) => setTimeout(res, wait))]);
+    asked.forEach((p) => p.catch(() => {}));
+    if (r) return r;
+    if (Date.now() > end) throw new Error("the page did not draw a picture in time; try again");
+  }
+}
 async function grab(tabId) {
   const m = await cdp(tabId, "Page.getLayoutMetrics");
   const vp = m.cssVisualViewport || m.visualViewport;
   const cw = Math.round(vp.clientWidth);
   const ch = Math.round(vp.clientHeight);
-  const shot = await cdp(tabId, "Page.captureScreenshot", { format: "png" }, 20000);
-  const blob = await (await fetch("data:image/png;base64," + shot.data)).blob();
+  const { data } = await shot(tabId, { format: "png" }, 20000);
+  const blob = await (await fetch("data:image/png;base64," + data)).blob();
   const bmp = await createImageBitmap(blob);
   return { bmp, cw, ch, k: bmp.width / cw };
 }
@@ -1564,7 +1607,8 @@ async function secretOnPage(tabId) {
     return null; // page busy (navigating): unknown
   }
 }
-if (chrome.notifications) chrome.notifications.onClicked.addListener(async (id) => {
+if (chrome.notifications) chrome.notifications.onClicked.addListener(onNotice);
+async function onNotice(id) {
   if (!id.startsWith("signin:")) return;
   const tabId = +id.slice(7);
   chrome.notifications.clear(id);
@@ -1574,7 +1618,7 @@ if (chrome.notifications) chrome.notifications.onClicked.addListener(async (id) 
   if (r) r.shownWin = t.windowId;
   await chrome.tabs.update(tabId, { active: true }).catch(() => {});
   await chrome.windows.update(t.windowId, { state: "normal", focused: true }).catch(() => {});
-});
+}
 async function doneSigningIn(tabId, r, t) {
   signins.delete(tabId);
   if (chrome.notifications) chrome.notifications.clear(`signin:${tabId}`);
@@ -1808,6 +1852,8 @@ function frameLabel(cmd, a, r) {
 }
 
 // ---------------- commands (same names as the official extension) ----------------
+const parts = new Map(); // id -> base64 so far
+const whole = (f) => { if (!f.part) return f; const data = parts.get(f.part); parts.delete(f.part); return { name: f.name, mimeType: f.mimeType, data: data || "" }; };
 const commands = {
   // debug (socket only): run the clean-up now; force: as if Pilot had been idle for 30 minutes
   async _tidyUp({ force = false } = {}) {
@@ -1929,6 +1975,9 @@ const commands = {
       if (why) throw new Error(why);
     }
     if (isSlow(s.url) || (!hist && isSlow(url))) await pace(tabId, !hist && isSlow(url) ? url : s.url);
+    // Firefox only asks "Leave site?" after a real click, so ask the page itself.
+    if (!force && chrome.debugger.unsaved && (await chrome.debugger.unsaved(tabId)))
+      throw new Error('The page asked "Leave site? Changes you made may not be saved." so Claude stayed on it. Call navigate again with force: true only if the unsaved input is yours or the user agreed to lose it.');
     const t0 = Date.now();
     if (url === "back") await chrome.tabs.goBack(tabId);
     else if (url === "forward") await chrome.tabs.goForward(tabId);
@@ -2076,6 +2125,7 @@ const commands = {
         for (let i = 1; i <= 12; i++)
           await mouse(tabId, "mouseMoved", sx + ((ex - sx) * i) / 12, sy + ((ey - sy) * i) / 12, { button: "left", buttons: 1 });
         await mouse(tabId, "mouseReleased", ex, ey, { button: "left", buttons: 0, clickCount: 1 });
+        await tuck(tabId);
         (dbg.get(tabId) || {}).mouse = { x: ex, y: ey };
         await settle(tabId);
         return { done: "drag", from: at([sx, sy]), to: at([ex, ey]) };
@@ -2208,13 +2258,20 @@ const commands = {
     const out = list.slice(-Math.min(200, limit)).map((e) => `${e.requestId} ${e.method} ${e.status || (e.failed ? "FAILED " + e.failed : "...")} ${e.type || ""} ${e.url.slice(0, 200)}`);
     return { text: out.length ? out.join("\n") : "no requests since Claude attached to this tab" };
   },
+  // A big file arrives in parts (one message can hold 1 MB): file_upload and drop then name it by its id.
+  async _part({ id, data }) {
+    if (!parts.has(id)) setTimeout(() => parts.delete(id), 5 * 60000);
+    parts.set(id, (parts.get(id) || "") + data);
+    return { ok: true };
+  },
   async file_upload({ tabId, ref, paths, files }) {
     await ready(tabId);
+    files = files && files.map(whole);
     if (!Array.isArray(paths) || !paths.length) throw new Error("paths must be a list of absolute file paths on this computer");
     const { frameId, local } = parseRef(ref);
-    if (frameId !== 0) {
-      // Inside an iframe: the MCP server sent the file bytes (small files only).
-      if (!files) throw new Error("files inside an iframe must be under 700 KB each");
+    if (frameId !== 0 || (files && chrome.debugger.CANNOT)) {
+      // Inside an iframe, and in Firefox: the MCP server sent the file bytes.
+      if (!files) throw new Error("the files did not arrive; try again");
       const r = await page(tabId, "setFiles", { ref: local, files }, frameId);
       await settle(tabId);
       return { uploaded: r.files };
@@ -2251,7 +2308,7 @@ const commands = {
     }
     if (Array.isArray(coordinate) && coordinate.length === 2) {
       const [x, y] = toCss(tabId, coordinate);
-      const r = await page(tabId, "drop", { x, y, files: [img] });
+      const r = await page(tabId, "drop", { x, y, files: [img] }, 0, chrome.debugger.CANNOT ? "MAIN" : undefined);
       await settle(tabId);
       return { dropped: img.name, onto: r.target, at: coordinate };
     }
@@ -2374,6 +2431,8 @@ const commands = {
   // CSS media, network, location, time zone, language, user agent and URL blocking, for one tab (kept across re-attach).
   async emulate({ tabId, reset = false, ...want }) {
     await ready(tabId);
+    const no = Object.keys(want).filter((k) => want[k] != null && CANNOT.emulate.includes(k));
+    if (no.length) throw new Error(`Firefox can't change ${no.join(", ")} from an extension. Use Pilot in a Chromium browser (Chrome, Edge, Brave...) for that.`);
     const { emus = {} } = await chrome.storage.local.get("emus");
     const prev = emus[tabId] || {};
     const e = reset ? {} : { ...prev };
@@ -2385,8 +2444,19 @@ const commands = {
     if (Object.keys(e).length) emus[tabId] = e;
     else delete emus[tabId];
     await chrome.storage.local.set({ emus });
-    await applyEmu(tabId, e, prev);
-    return { tabId, emulating: Object.keys(e).length ? e : "nothing (real settings)" };
+    const refused = await applyEmu(tabId, e, prev);
+    const out = { tabId, emulating: Object.keys(e).length ? e : "nothing (real settings)" };
+    // Never say it worked when it didn't. (Newer Chrome versions keep the time zone and number formats to themselves.)
+    if (refused.length) {
+      if (refused.some((r) => r.startsWith("timezone"))) {
+        delete e.timezone;
+        emus[tabId] = e;
+        if (!Object.keys(e).length) delete emus[tabId], (out.emulating = "nothing (real settings)");
+        await chrome.storage.local.set({ emus });
+      }
+      out.notApplied = refused.map((r) => r + (r.startsWith("locale") ? " (the site does get this language; only the browser's own date and number formats stay)" : " (the page still sees the real time zone)"));
+    }
+    return out;
   },
   // Screenshot to a file: the visible part, the whole scrollable page, or one element. Also returns a small preview.
   async page_screenshot({ tabId, fullPage = false, ref, format = "png", scale = "css", name }) {
@@ -2417,8 +2487,8 @@ const commands = {
       const vp = m.cssVisualViewport || m.visualViewport;
       params.clip = { x: vp.pageX, y: vp.pageY, width: vp.clientWidth, height: vp.clientHeight, scale: k };
     }
-    const shot = await cdp(tabId, "Page.captureScreenshot", params, 60000);
-    const blob = await (await fetch(`data:image/${fmt};base64,` + shot.data)).blob();
+    const pic = await shot(tabId, params, 60000);
+    const blob = await (await fetch(`data:image/${fmt};base64,` + pic.data)).blob();
     const bmp = await createImageBitmap(blob);
     // preview for Claude: long edge at most 1568 px (what the model sees anyway)
     const pk = Math.min(1, 1568 / Math.max(bmp.width, bmp.height));
@@ -2428,7 +2498,7 @@ const commands = {
     const pvData = await blobToB64(pv);
     const t = await chrome.tabs.get(tabId).catch(() => ({}));
     const file = (name ? String(name).replace(/[\/\\]/g, "_") : `page-${slug(t.title || "screenshot")}-${Date.now()}`).replace(/\.(png|jpe?g|webp)$/i, "") + "." + (fmt === "jpeg" ? "jpg" : fmt);
-    return { image: { data: pvData, mimeType: "image/jpeg" }, __file: { name: file, data: shot.data }, width: bmp.width, height: bmp.height, ...(note ? { note } : {}) };
+    return { image: { data: pvData, mimeType: "image/jpeg" }, __file: { name: file, data: pic.data }, width: bmp.width, height: bmp.height, ...(note ? { note } : {}) };
   },
   // Save the page as a PDF (falls back to an image PDF of the full page when Chrome can't print here).
   async save_pdf({ tabId, landscape = false, printBackground = true, name }) {
@@ -2439,12 +2509,12 @@ const commands = {
       const r = await cdp(tabId, "Page.printToPDF", { landscape, printBackground, preferCSSPageSize: true }, 90000);
       return { __file: { name: file, data: r.data }, kind: "printed (text stays selectable)" };
     } catch (e) {
-      const s = await this.page_screenshot({ tabId, fullPage: true, format: "jpeg", scale: "css" });
-      return { __pdfFromJpeg: { name: file, data: s.__file.data, width: s.width, height: s.height }, kind: "image of the full page (Chrome only prints PDFs in headless mode here)" };
+      const s = await commands.page_screenshot({ tabId, fullPage: true, format: "jpeg", scale: "css" });
+      return { __pdfFromJpeg: { name: file, data: s.__file.data, width: s.width, height: s.height }, kind: "image of the full page (this browser has no way to print to a file here)" };
     }
   },
   // Drop files (real paths, any size) or data (mime -> text) onto an element, as if dragged in from outside.
-  async drop({ tabId, ref, coordinate, paths, data }) {
+  async drop({ tabId, ref, coordinate, paths, data, files }) {
     await ready(tabId);
     if (!(Array.isArray(paths) && paths.length) && !(data && typeof data === "object" && Object.keys(data).length)) throw new Error("give paths (files) or data ({mime: text})");
     const [x, y] = await point(tabId, { ref, coordinate });
@@ -2461,7 +2531,7 @@ const commands = {
       }
       if (secret) throw new Error(SECRET_FIELD);
     }
-    const dragData = { items: Object.entries(data || {}).map(([mimeType, v]) => ({ mimeType, data: String(v) })), files: paths || [], dragOperationsMask: 1 | 2 | 16 };
+    const dragData = { items: Object.entries(data || {}).map(([mimeType, v]) => ({ mimeType, data: String(v) })), files: paths || [], dragOperationsMask: 1 | 2 | 16, ...(files ? { fileData: files.map(whole) } : {}) };
     for (const type of ["dragEnter", "dragOver", "drop"]) await input(tabId, "Input.dispatchDragEvent", { type, x, y, data: dragData });
     await settle(tabId);
     return { dropped: [...(paths || []).map((p) => p.split(/[\\/]/).pop()), ...Object.keys(data || {})], at: ref || coordinate };
@@ -2486,6 +2556,7 @@ const commands = {
   },
   async resize_window({ tabId, width, height, reset = false, device, mobile, deviceScaleFactor }) {
     await agentTab(tabId);
+    if (CANNOT.phone && (device || mobile)) throw new Error("Firefox can't show phone sizes from an extension. Use Pilot in a Chromium browser (Chrome, Edge, Brave...) for that, or give a plain width and height.");
     const { views = {} } = await chrome.storage.local.get("views");
     const had = views[tabId];
     let view = null;

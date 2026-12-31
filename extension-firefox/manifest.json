@@ -1,0 +1,11 @@
+{
+  "manifest_version": 2,
+  "name": "Pilot",
+  "version": "1.1.0",
+  "description": "Let Claude Code use your real browser: a local bridge with no extra login and no server.",
+  "browser_specific_settings": { "gecko": { "id": "pilot@pilot-browser", "strict_min_version": "128.0", "data_collection_permissions": { "required": ["none"] } } },
+  "permissions": ["tabs", "scripting", "nativeMessaging", "storage", "webNavigation", "webRequest", "webRequestBlocking", "notifications", "downloads", "clipboardRead", "clipboardWrite", "<all_urls>"],
+  "background": { "scripts": ["firefox.js", "background.js"] },
+  "browser_action": { "default_title": "Pilot", "default_icon": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png" } },
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" }
+}

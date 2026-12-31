@@ -18,9 +18,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
-        browser: [chrome, edge, brave, vivaldi, opera, chromium]
+        browser: [chrome, edge, brave, vivaldi, opera, chromium, firefox]
         exclude:
           - { os: windows-latest, browser: chromium }
+          - { os: macos-latest, browser: chromium } # Homebrew no longer ships it
     env:
       PILOT_BROWSER: ${{ matrix.browser }}
     steps:
