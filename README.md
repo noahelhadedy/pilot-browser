@@ -69,7 +69,7 @@ If the browser is closed, Pilot opens it in the background when Claude needs it.
 
 ## What works where
 
-Every push runs Pilot's tests in the real browsers, on real macOS, Windows and Linux machines. A tick means all the tests for that browser passed there. On Linux they run on X11 desktops. Wayland is not tested yet.
+Every push runs Pilot's tests in the real browsers, on real macOS, Windows and Linux machines. A tick means all the tests for that browser passed there. On Linux they run on X11. On Wayland, which Ubuntu uses by default, we ran the main tests by hand on GNOME: Chrome and Vivaldi passed. Firefox passed too, except that Claude's window may stay open there instead of minimized.
 
 | | macOS | Windows | Linux |
 |---|---|---|---|
