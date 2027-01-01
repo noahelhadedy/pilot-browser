@@ -73,14 +73,14 @@ Every push runs Pilot's tests in the real browsers, on real macOS, Windows and L
 
 | | macOS | Windows | Linux |
 |---|---|---|---|
-| Chrome | ✓ | ✓ | ✓ |
-| Edge | ✓ | ✓ | ✓ |
-| Brave | ✓ | ✓ | ✓ |
-| Opera | ✓ | ✓ | ✓ |
-| Vivaldi | ✓ | ✓ | ✓ |
-| Chromium | not tested | not tested | ✓ |
-| Firefox, [with limits](#firefox-and-safari) | ✓ | ✓ | ✓ |
-| Safari, [with more limits](#firefox-and-safari) | ✓ | | |
+| <picture><img src="docs/browsers/chrome.png" width="20" height="20" align="center" alt=""></picture>&nbsp; Chrome | ✓ | ✓ | ✓ |
+| <picture><img src="docs/browsers/edge.png" width="20" height="20" align="center" alt=""></picture>&nbsp; Edge | ✓ | ✓ | ✓ |
+| <picture><img src="docs/browsers/brave.png" width="20" height="20" align="center" alt=""></picture>&nbsp; Brave | ✓ | ✓ | ✓ |
+| <picture><img src="docs/browsers/opera.png" width="20" height="20" align="center" alt=""></picture>&nbsp; Opera | ✓ | ✓ | ✓ |
+| <picture><img src="docs/browsers/vivaldi.png" width="20" height="20" align="center" alt=""></picture>&nbsp; Vivaldi | ✓ | ✓ | ✓ |
+| <picture><img src="docs/browsers/chromium.png" width="20" height="20" align="center" alt=""></picture>&nbsp; Chromium | not tested | not tested | ✓ |
+| <picture><img src="docs/browsers/firefox.png" width="20" height="20" align="center" alt=""></picture>&nbsp; Firefox, [with limits](#firefox-and-safari) | ✓ | ✓ | ✓ |
+| <picture><img src="docs/browsers/safari.png" width="20" height="20" align="center" alt=""></picture>&nbsp; Safari, [with more limits](#firefox-and-safari) | ✓ | | |
 
 Arc, Dia (macOS only) and Comet should work too, but nobody has tested them. If the installer doesn't find yours, add `--browser arc`, `--browser dia` or `--browser comet`. Browsers installed with Flatpak are not tested either.
 
