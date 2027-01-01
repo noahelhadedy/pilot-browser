@@ -92,7 +92,7 @@ export function fakeClaude(home) {
 }
 export const envFor = (home, extra = {}) => {
   if (WIN) for (const d of ["Local", "Roaming"]) fs.mkdirSync(path.join(home, "AppData", d), { recursive: true }); // Chrome needs them to know its own folders
-  const env = { ...process.env, HOME: home, ...(MAC ? { CFFIXED_USER_HOME: home } : {}), ...(WIN ? { USERPROFILE: home, LOCALAPPDATA: path.join(home, "AppData", "Local"), APPDATA: path.join(home, "AppData", "Roaming") } : {}) };
+  const env = { PILOT_UPDATE_URL: "http://127.0.0.1:9", ...process.env, HOME: home, ...(MAC ? { CFFIXED_USER_HOME: home } : {}), ...(WIN ? { USERPROFILE: home, LOCALAPPDATA: path.join(home, "AppData", "Local"), APPDATA: path.join(home, "AppData", "Roaming") } : {}) };
   delete env.XDG_CONFIG_HOME;
   const k = Object.keys(env).find((x) => x.toUpperCase() === "PATH"); env[k] = path.join(home, "bin") + path.delimiter + env[k];
   return { ...env, ...extra };

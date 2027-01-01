@@ -15,6 +15,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { MAC, BROWSERS, address, canConnect as reachable, splitId, profileDir, openCommand, inRoots } from "../shared/platform.mjs";
+import { VERSION, checkDaily, notice } from "../shared/update.mjs";
 
 const argEmail = (() => {
   const i = process.argv.indexOf("--email");
@@ -539,7 +540,7 @@ rl.on("line", async (line) => {
     return reply(id, {
       protocolVersion: (params && params.protocolVersion) || "2025-06-18",
       capabilities: { tools: {} },
-      serverInfo: { name: "pilot", version: "1.1.0" },
+      serverInfo: { name: "pilot", version: VERSION },
       instructions: `Drives the user's real ${BROWSER} profile ${ME.email} (its logins) through the "Pilot" extension, like Claude in Chrome. Claude's tabs live in a minimized window that never takes focus. Start with tabs_context or tabs_create, then read_page/find/screenshot, then computer/form_input. Prefer refs from find/read_page over guessed coordinates. Refs inside iframes look like ref_<frame>-<n> and work with every tool that takes a ref; javascript_tool runs in the top page only. Use browser_batch whenever you can predict two or more steps, and run_script when the steps need logic (loops, conditions, several tabs at once with Promise.all: different tabs run in parallel). Playwright-style tools are here too: wait_for (text, text gone, a network response, time), fill_form, drop (files or data, any size), page_screenshot (full page or one element, saved as a file), save_pdf, emulate (dark mode, print, reduced motion, offline/slow network, location, time zone, language, user agent, blocked URLs), resize_window device (iphone, android, ipad), downloads (wait for a file), read_network_requests with headers and bodies. If Chrome or this profile is closed, the first call opens it in the background by itself. On social, marketplace and search sites (LinkedIn, Instagram, X, Upwork, Google search...) actions are spaced out and capped per minute; don't try to work around that. Many of these sites restrict automation in their terms: do only what the user asked for there, never bulk actions. Banking, payments, crypto and trading sites are blocked: the user does those themselves. If a call says the user stopped Claude (toolbar button), stop and ask them. While Claude works, Chrome shows a yellow "started debugging this browser" bar; it goes away 2 minutes after the last action. When the task is done, close every tab you opened (tabs_close): Pilot closes Claude's window by itself after 2 idle minutes (Claude's leftover pages after 30), and a profile the user isn't using then shuts down; the next call opens it again in the background. Signed out of a site that offers "Continue/Sign in with Google": click it and, on Google's account page (often a popup: tabs_context lists it as popupFromClaude), pick only this profile's own account ${argEmail}, never another. Stop and ask the user instead when Google asks for a password or a 2-step code, when a screen asks to give the site access to the Google account for the first time, or when continuing would create a new account on the site. A site that needs a username and password is the user's to sign in to: Pilot refuses to type into password, code and card fields, so call ask_user_to_sign_in on that tab (it notifies them and waits) and tell them in chat which site it is.`,
     });
   }
@@ -551,7 +552,11 @@ rl.on("line", async (line) => {
     try {
       const args = (params && params.arguments) || {};
       if (name === "browser_batch") return reply(id, await runBatch(args.actions));
-      return reply(id, { content: toContent(await runTool(name, args)) });
+      const content = toContent(await runTool(name, args));
+      checkDaily();
+      const news = notice();
+      if (news) content.push({ type: "text", text: news });
+      return reply(id, { content });
     } catch (e) {
       return reply(id, { content: [{ type: "text", text: String(e.message || e) }], isError: true });
     }

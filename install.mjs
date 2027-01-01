@@ -1,11 +1,14 @@
 // Pilot installer for macOS, Windows and Linux. Started by install.sh or install.cmd. Safe to run again, e.g. to add
 // another profile or browser. --browser arc: also set up a browser it didn't find by itself. --setup-only: don't wait.
+// --update: get the newest release and put it in place of this one.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { WIN, MAC, HOME, HOST_NAME, EXT_ID, FIREFOX_ID, BROWSERS, installed, hostsDir, hostsDirs, listIds, canConnect, splitId, which } from "./shared/platform.mjs";
+import { versionIn, latest, newer, tarball } from "./shared/update.mjs";
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 const APP = path.join(HOME, "Pilot");
@@ -14,6 +17,42 @@ const say = (s = "") => console.log(s);
 const stop = (s) => { say(s); process.exit(1); };
 if (Number(process.versions.node.split(".")[0]) < 18) stop(`Node.js 18 or newer is needed (you have ${process.version}).`);
 if (!WIN && !MAC && process.platform !== "linux") stop(`Pilot works on macOS, Windows and Linux (this is ${process.platform}).`);
+
+// The new release's own installer puts its files in place (--files-only), so an update can also change how that is done.
+async function update() {
+  if (!versionIn(APP)) stop("Pilot is not installed yet. Run the installer without --update.");
+  if (fs.existsSync(path.join(APP, ".git"))) stop(`${APP} is a git folder. Run "git pull" in it, then the installer.`);
+  const have = versionIn(APP);
+  let v;
+  try { v = await latest(20000); } catch {}
+  if (!v) stop("Could not reach GitHub to look for a new version. Nothing was changed.");
+  if (!newer(v, have)) { say(`Pilot ${have} is the newest version.`); return; }
+  say(`Updating Pilot ${have} to ${v}...`);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pilot-update-"));
+  try {
+    const r = await fetch(tarball(v), { signal: AbortSignal.timeout(120000) });
+    if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
+    fs.writeFileSync(path.join(tmp, "pilot.tar.gz"), Buffer.from(await r.arrayBuffer()));
+    // Windows has its own tar. One from Git Bash, found first on the PATH, would take C: for another computer.
+    const t = spawnSync(WIN ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar", ["-xzf", "pilot.tar.gz"], { cwd: tmp, encoding: "utf8" });
+    if (t.status !== 0) throw new Error(`the download could not be unpacked: ${t.stderr || t.error}`);
+    const dir = fs.readdirSync(tmp).map((f) => path.join(tmp, f)).find((f) => versionIn(f) === v && fs.existsSync(path.join(f, "install.mjs")));
+    if (!dir) throw new Error("the download is not the version it should be");
+    const i = spawnSync(NODE, [path.join(dir, "install.mjs"), "--files-only"], { encoding: "utf8" });
+    if (i.status !== 0) throw new Error(i.stdout || i.stderr || String(i.error));
+  } catch (e) {
+    process.exitCode = 1;
+    say(`The update did not work: ${e.message}\n${versionIn(APP) === have ? `You still have Pilot ${have}.` : "Run it again, or install Pilot again from GitHub."}`);
+    return;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  say(`Done: Pilot ${v}. Open a new Claude Code session to use it. A browser takes it the next time Claude uses it after a quiet minute.\nWhat is new: https://github.com/noahelhadedy/pilot-browser/releases`);
+}
+if (process.argv.includes("--update")) {
+  await update();
+  process.exit();
+}
 
 // Not fs.cpSync: on Windows some Node versions break it on folders with letters outside English (C:\\Users\\Zoé).
 function copy(from, to) {
@@ -50,7 +89,8 @@ for (const b of asked) if (!BROWSERS[b]) stop(`Unknown browser "${b}". Known: ${
 const safari = asked.includes("safari");
 if (safari && !MAC) stop("Safari is only on macOS.");
 const browsers = safari ? [] : [...new Set([...installed(), ...asked])];
-if (!browsers.length && !safari) stop("No supported browser was found. Install Google Chrome, Edge, Brave, Vivaldi, Opera, Chromium or Firefox, open it once, then run this again.");
+const filesOnly = process.argv.includes("--files-only"); // an update: everything else is set up already
+if (!browsers.length && !safari && !filesOnly) stop("No supported browser was found. Install Google Chrome, Edge, Brave, Vivaldi, Opera, Chromium or Firefox, open it once, then run this again.");
 const done = [];
 // Some of them (Brave on a Mac, Opera on Windows) look for helpers in Google Chrome's place instead of their own. One
 // helper there serves them all: the extension itself says which browser it is in.
@@ -84,6 +124,8 @@ for (const id of browsers) {
   }
   done.push(id);
 }
+
+if (filesOnly) process.exit(0);
 
 // 3. The one step browsers only allow by hand.
 const chromium = done.filter((id) => !BROWSERS[id].firefox);
