@@ -76,7 +76,7 @@ bash ~/Pilot/install.sh --update
 Windows:
 
 ```bat
-cmd /c "%USERPROFILE%\Pilot\install.cmd" --update
+cmd /c "cd /d %USERPROFILE%\Pilot && install.cmd --update"
 ```
 
 It gets the newest release from GitHub and replaces the files in your `Pilot` folder. Your profiles stay set up. Then open a new Claude Code session. In Firefox, load the add-on again if it is not working after the update.

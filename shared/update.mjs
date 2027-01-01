@@ -37,6 +37,6 @@ export function notice() {
   const s = read();
   if (off() || !s.latest || s.told === s.latest || !newer(s.latest, VERSION)) return null;
   write({ ...s, told: s.latest });
-  const cmd = WIN ? 'cmd /c "%USERPROFILE%\\Pilot\\install.cmd" --update' : "bash ~/Pilot/install.sh --update";
+  const cmd = WIN ? 'cmd /c "cd /d %USERPROFILE%\\Pilot && install.cmd --update"' : "bash ~/Pilot/install.sh --update";
   return `Pilot ${s.latest} is out (this is ${VERSION}). When you finish what the user asked, tell them once. To update they can run: ${cmd}   Only run it yourself if they say so.`;
 }
