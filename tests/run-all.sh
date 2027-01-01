@@ -7,7 +7,7 @@ if [ "$(uname)" = Linux ]; then
   Xvfb :77 -screen 0 1600x1000x24 >/dev/null 2>&1 & export DISPLAY=:77; sleep 1; openbox >/dev/null 2>&1 &
   eval "$(dbus-launch --sh-syntax)"; dunst >/dev/null 2>&1 & sleep 1
 fi
-all="paths tools claims safety faults mobile signin save setup wake"; [ "$PILOT_BROWSER" = firefox ] && all="paths tools safety faults signin setup" # phones and the like: Chromium only
+all="paths tools claims safety faults mobile signin save setup update wake"; [ "$PILOT_BROWSER" = firefox ] && all="paths tools safety faults signin setup update" # phones and the like: Chromium only
 [ "$PILOT_BROWSER" = safari ] && all="tools safety faults signin" # the lab runs the installer each time
 T=200; [ "$PILOT_BROWSER" = safari ] && T=360 # every step goes through macOS: slower
 limit() { if command -v timeout >/dev/null; then timeout -k 5 $T "$@"; else perl -e "alarm $T; exec @ARGV" "$@"; fi; }

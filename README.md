@@ -6,7 +6,7 @@ Let Claude Code use your real browser. It opens pages, reads, clicks, types and 
 
 It works on macOS, Windows and Linux, in Chrome and the browsers built on it, and in Firefox and Safari with some limits. [What works where](#what-works-where).
 
-Everything runs on your computer. Pilot has no account and no server of its own.
+Everything runs on your computer. Pilot has no account and no server of its own. The only thing it asks the internet for is [whether there is a new version](#update), and you can turn that off.
 
 https://github.com/user-attachments/assets/721f29b1-5d27-4914-bdc7-1418f4610b52
 
@@ -63,9 +63,27 @@ It shows you the two settings to turn on in Safari and the questions macOS will 
 
 For another profile or browser, load the extension there too and run the installer again. Each one gets its own name in Claude Code, like `pilot-sam` for sam@gmail.com in Chrome, `pilot-sam-work-com` for sam@work.com and `pilot-sam-edge` for Edge. Keep the `Pilot` folder: the browser runs the extension from it.
 
-To update, run `git pull` in the folder you cloned, then the installer again.
-
 If the browser is closed, Pilot opens it in the background when Claude needs it. With several profiles in one browser, this only works for those signed in to the browser. For the others, and for Firefox, open it first.
+
+### Update
+
+macOS and Linux:
+
+```bash
+bash ~/Pilot/install.sh --update
+```
+
+Windows:
+
+```bat
+cmd /c "%USERPROFILE%\Pilot\install.cmd" --update
+```
+
+It gets the newest release from GitHub and replaces the files in your `Pilot` folder. Your profiles stay set up. Then open a new Claude Code session. In Firefox, load the add-on again if it is not working after the update.
+
+You don't have to keep an eye on it. Once a day, while Claude uses Pilot, it asks GitHub for the number of the newest release, and Claude tells you once when there is a new one. Nothing about you or your browsing goes along. To turn this off, put an empty file called `no-update-check` in the `Pilot` folder.
+
+If you have 1.1.0 or older, the command isn't there yet: run `git pull` in the folder you cloned, then the installer, one last time.
 
 ## What works where
 

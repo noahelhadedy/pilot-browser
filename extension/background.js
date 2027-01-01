@@ -13,7 +13,7 @@ const VERSION = chrome.runtime.getManifest().version;
 // Bump on every code change: a profile that was shut down can wake up running Chrome's cached copy of the old
 // code (the manifest is re-read, the service worker isn't). The MCP server compares this with the file on disk
 // and reloads the extension when they differ.
-const CODE_STAMP = "1.1.0.5";
+const CODE_STAMP = "1.2.0";
 const IDLE_DETACH_MS = 2 * 60 * 1000; // the yellow "debugging" bar goes away 2 min after Claude stops
 const FRAME_MAX_W = 1280; // screenshots are scaled to fit this frame; Claude's coordinates use the frame
 const FRAME_MAX_H = 900;
